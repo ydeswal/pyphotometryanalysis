@@ -173,6 +173,158 @@ def time_ticks(xmin, xmax, clock_start=None, target=8):
 TIME_LABEL_OPTIONS = ["Clock + recording time", "Clock time", "Recording time"]
 TIME_LABELS = TIME_LABEL_OPTIONS[0]
 LIGHTS_OFF_H, LIGHTS_ON_H = 10.0, 22.0
+SM_CHOICES = ["Automatic", "On", "Off"]
+SM_MODE = SM_CHOICES[0]
+SM_WINDOW = ""
+SM_SHOW_SIGNAL = True
+
+
+def tag_sm(fig, x_sec=1.0, names=None, selector=None):
+    """Mark dF/F or z line traces so a sliding mean can be drawn over them (x_sec = seconds per x unit)."""
+    for tr in fig.data:
+        if tr.type not in ("scatter", "scattergl") or tr.fill not in (None, "none"):
+            continue
+        if names is not None and (tr.name or "") not in names:
+            continue
+        if selector is not None and not selector(tr):
+            continue
+        meta = dict(tr.meta) if isinstance(tr.meta, dict) else {}
+        meta["sm"] = float(x_sec)
+        tr.meta = meta
+    return fig
+
+
+def _sm_traces(fig):
+    return [k for k, tr in enumerate(fig.data) if isinstance(tr.meta, dict) and "sm" in tr.meta
+            and tr.x is not None and tr.y is not None and len(tr.y) >= 5]
+
+
+def sliding_mean(x_sec, y, window_sec):
+    """Centred sliding mean over a time window (works with uneven sampling and gaps)."""
+    x = np.asarray(x_sec, float)
+    y = np.asarray(y, float)
+    if x.size == 0 or not window_sec or window_sec <= 0:
+        return y
+    order = np.argsort(x, kind="stable")
+    xs, ys = x[order], y[order]
+    ok = np.isfinite(ys) & np.isfinite(xs)
+    cs = np.concatenate([[0.0], np.cumsum(np.where(ok, ys, 0.0))])
+    cc = np.concatenate([[0], np.cumsum(ok)])
+    lo = np.searchsorted(xs, xs - window_sec / 2.0, side="left")
+    hi = np.searchsorted(xs, xs + window_sec / 2.0, side="right")
+    n = cc[hi] - cc[lo]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        m = np.where(n > 0, (cs[hi] - cs[lo]) / np.maximum(n, 1), np.nan)
+    m[~ok] = np.nan
+    out = np.empty_like(m)
+    out[order] = m
+    return out
+
+
+def _span_sec(fig, idx):
+    lo, hi = np.inf, -np.inf
+    for k in idx:
+        tr = fig.data[k]
+        try:
+            x = np.asarray(tr.x, float) * tr.meta["sm"]
+        except (TypeError, ValueError):
+            continue
+        if x.size:
+            lo, hi = min(lo, np.nanmin(x)), max(hi, np.nanmax(x))
+    return hi - lo if np.isfinite(hi - lo) else 0.0
+
+
+def _parse_window(text):
+    txt = str(text or "").strip().lower()
+    if not txt or txt.startswith("auto"):
+        return None
+    try:
+        if ":" in txt:
+            parts = [float(p) for p in txt.split(":")]
+            sec = 0.0
+            for p in parts:
+                sec = sec * 60 + p
+            return sec
+        if txt.endswith("min"):
+            return float(txt[:-3]) * 60
+        if txt.endswith("h"):
+            return float(txt[:-1]) * 3600
+        return float(txt.rstrip("s"))
+    except ValueError:
+        return -1.0
+
+
+def sm_controls(fig, key, container=None):
+    """Compact per-graph sliding-mean row (defaults from the sidebar). -> (on, window_sec, show_signal)."""
+    idx = _sm_traces(fig)
+    if not idx:
+        return False, 0.0, True
+    import signal_check as sc
+    span = _span_sec(fig, idx)
+    rec_on, rec_w, _why = sc.recommend_smoothing(span)
+    gw = _parse_window(SM_WINDOW)
+    default_w = gw if gw and gw > 0 else rec_w
+    default_on = rec_on if SM_MODE == "Automatic" else SM_MODE == "On"
+    sig = (SM_MODE, SM_WINDOW, SM_SHOW_SIGNAL)
+    if st.session_state.get(f"{key}_smsig") != sig:
+        st.session_state[f"{key}_smsig"] = sig
+        st.session_state[f"{key}_smon"] = bool(default_on)
+        st.session_state[f"{key}_smw"] = fmt_hms(default_w, 0)
+        st.session_state[f"{key}_smsg"] = bool(SM_SHOW_SIGNAL)
+    where = container if container is not None else st
+    c = where.columns([1.1, 1.0, 1.3, 3.2])
+    on = c[0].toggle("〰 Sliding mean", key=f"{key}_smon",
+                     help="Draw a sliding mean over the dF/F or z line. Change the window for this graph here; "
+                          "the default for every graph is in the sidebar (Graph display).")
+    w_txt = c[1].text_input("Window", key=f"{key}_smw", disabled=not on, label_visibility="collapsed",
+                            help="H:MM:SS, e.g. 0:00:10 or 0:30:00")
+    show_sig = c[2].checkbox("Show the signal too", key=f"{key}_smsg", disabled=not on)
+    w = _parse_window(w_txt)
+    if on and (w is None or w <= 0):
+        c[3].caption(":red[Window not understood; use H:MM:SS]")
+        return False, 0.0, True
+    if on:
+        c[3].caption(f"Each point = mean of the {fmt_hms(w, 0)} around it. Signal shown faint, sliding mean bold.")
+    return bool(on), float(w or 0.0), bool(show_sig)
+
+
+def apply_sm(fig, on, window_sec, show_signal=True):
+    if not on or not window_sec:
+        return fig
+    for k in _sm_traces(fig):
+        tr = fig.data[k]
+        try:
+            xs = np.asarray(tr.x, float) * tr.meta["sm"]
+            ys = np.asarray(tr.y, float)
+        except (TypeError, ValueError):
+            continue
+        m = sliding_mean(xs, ys, window_sec)
+        line = tr.line.to_plotly_json() if tr.line is not None else {}
+        colr = line.get("color") or (tr.marker.color if tr.marker is not None and isinstance(tr.marker.color, str)
+                                     else None)
+        width = max(2.4, float(line.get("width") or 1.5) + 1.0)
+        name = (tr.name or "signal")
+        new = dict(type=tr.type, x=tr.x, y=m, mode="lines", name=f"{name} · sliding mean",
+                   line=dict(color=colr, width=width, dash=line.get("dash")), xaxis=tr.xaxis, yaxis=tr.yaxis,
+                   legendgroup=tr.legendgroup or name, showlegend=tr.showlegend,
+                   hovertemplate=f"{name} · sliding mean ({fmt_hms(window_sec, 0)}): %{{y:.3g}}<extra></extra>")
+        if show_signal:
+            tr.update(opacity=0.35, line=dict(width=min(float(line.get("width") or 1.0), 1.0)),
+                      showlegend=False if tr.showlegend is False else tr.showlegend)
+            fig.add_trace(go.Scattergl(**{k2: v for k2, v in new.items() if k2 != "type"}) if tr.type == "scattergl"
+                          else go.Scatter(**{k2: v for k2, v in new.items() if k2 != "type"}))
+        else:
+            tr.update(y=m, name=new["name"], line=new["line"], hovertemplate=new["hovertemplate"])
+    return fig
+
+
+def plot(fig, key, container=None, **kwargs):
+    """st.plotly_chart with the sliding-mean row for graphs that have tagged dF/F or z lines."""
+    where = container if container is not None else st
+    on, w, sig = sm_controls(fig, key, container)
+    apply_sm(fig, on, w, sig)
+    kwargs.setdefault("width", "stretch")
+    return where.plotly_chart(fig, key=key, **kwargs)
 
 
 def axis_ticks(xmin, xmax, clock_start=None, mode=None, rec_offset=0.0, target=8):
@@ -602,6 +754,8 @@ def chart_block(fig, key, *, max_points=12_000, clock_start=None, x_unit_sec=1.0
     """Show one Plotly figure with an optional peaks panel and two-click time"""
     fig = go.Figure(fig)
     st.session_state.setdefault(f"{key}_pts", [])
+    _on, _w, _sig = sm_controls(fig, f"{key}_sm")
+    apply_sm(fig, _on, _w, _sig)
 
     bar = st.columns(([1, 1] if compact else [1, 1, 3]) if not pick_key else
                      ([1, 1, 1.4] if compact else [1, 1, 1.5, 2]))

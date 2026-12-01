@@ -1027,7 +1027,7 @@ def make_main_dff_figure(df, roi, limits=None, events=None, exclusions=None, sho
     if f"{roi}_dFF" in df.columns:
         y = df[dff_percent_column(df, roi)]
         fig.add_trace(go.Scatter(x=x, y=y, mode="lines", name="dF/F0 (%)", line=dict(color=graph_color("dff")),
-                                 opacity=0.55 if smooth_sec else 1.0), row=1, col=1)
+                                 opacity=0.55 if smooth_sec else 1.0, meta={"sm": 1.0}), row=1, col=1)
         if smooth_sec:
             sm = sliding_window_mean_by_time(x.to_numpy(float), pd.to_numeric(y, errors="coerce").to_numpy(float),
                                              window_sec=float(smooth_sec), centered=True)
@@ -1489,6 +1489,11 @@ def render_zscore_display_controls(base_key, duration_sec=None, clock_start=None
     """Z-score controls shown inside the z-score graph tab/focus window. The sliding"""
     st.markdown("#### Z-score display settings")
     rec_on, rec_w, rec_why = sc.recommend_smoothing(duration_sec or 0)
+    _gw = gt._parse_window(gt.SM_WINDOW)
+    if _gw and _gw > 0:
+        rec_w = _gw
+    if gt.SM_MODE != "Automatic":
+        rec_on = gt.SM_MODE == "On"
     c1, c2, c3 = st.columns([1.2, 1.0, 1.0])
     with c1:
         z_source = st.selectbox(
@@ -1518,7 +1523,7 @@ def render_zscore_display_controls(base_key, duration_sec=None, clock_start=None
     st.caption("Recommended for this recording: " + rec_why)
     c4, c5, c6 = st.columns(3)
     with c4:
-        z_show_raw = st.checkbox("Show raw z-score trace", value=True, key=f"{base_key}_z_show_raw")
+        z_show_raw = st.checkbox("Show raw z-score trace", value=bool(gt.SM_SHOW_SIGNAL), key=f"{base_key}_z_show_raw")
     with c5:
         z_show_smooth = st.toggle("Sliding mean", value=rec_on, key=f"{base_key}_z_show_smooth",
                                   help=sc.SMOOTHING_HELP)
@@ -2061,6 +2066,15 @@ with st.sidebar:
             st.error("Lights on/off not understood; using lights off 10 AM, on 10 PM.")
             _off_h, _on_h = 10.0, 22.0
         gt.LIGHTS_OFF_H, gt.LIGHTS_ON_H = float(_off_h), float(_on_h)
+        _smc = st.columns([1.1, 1])
+        gt.SM_MODE = _smc[0].selectbox(
+            "Sliding mean on dF/F and z graphs", gt.SM_CHOICES, index=0, key="sm_mode_global",
+            help="Automatic: on for long recordings (≥ 1 h), off for short ones and event-aligned graphs. "
+                 "Each graph also has its own switch and window, so you can change any single graph.")
+        gt.SM_WINDOW = _smc[1].text_input("Window", "Automatic", key="sm_window_global",
+                                          help="H:MM:SS (e.g. 0:00:10 or 0:30:00), or Automatic (about 1/50 of "
+                                               "the time shown, at most 30 min).")
+        gt.SM_SHOW_SIGNAL = st.checkbox("Show the signal under the sliding mean", value=True, key="sm_sig_global")
         show_event_labels = st.checkbox("Show event labels above graphs", value=True)
         show_hidden_region_shading = st.checkbox("Mark hidden regions with pale gray shading", value=True)
         st.caption("Mouse/trackpad scroll zoom is disabled. Use graph size/focus mode to view graphs larger.")
@@ -2942,14 +2956,6 @@ else:
                     )
                 return
             else:
-                _on, _w, _why = sc.recommend_smoothing(_dur)
-                _k = f"{safe_name(result['name'])}_{idx}_dff_sm"
-                _c = st.columns([1, 1.2, 3])
-                _sm_on = _c[0].toggle("Sliding mean", value=_on, key=f"{_k}_on", help=sc.SMOOTHING_HELP)
-                _sm_hms = _c[1].text_input("Window (HH:MM:SS)", seconds_to_hms(_w), key=f"{_k}_w",
-                                           disabled=not _sm_on)
-                _sm_sec, _sm_err = parse_hms_to_seconds(_sm_hms, _w, "sliding mean window")
-                _c[2].caption("Recommended for this recording: " + _why)
                 fig = make_main_dff_figure(
                     view_df, roi_name, rec_limits,
                     events=events_for_this_graph,
@@ -2957,7 +2963,6 @@ else:
                     show_exclusions=show_hidden_region_shading,
                     show_event_labels=show_event_labels,
                     height=processed_h,
-                    smooth_sec=_sm_sec if _sm_on and _sm_sec > 0 else None,
                 )
             show(fig, kind)
 

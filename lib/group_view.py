@@ -234,7 +234,7 @@ def _event_lines(fig, evs, rows=None, x_span=None):
                            text=f"{lab}" + (f" ×{n}" if n > 1 else ""), font=dict(size=11, color=_EV),
                            bgcolor="rgba(255,255,255,0.75)")
 
-def _band_traces(fig, x, c, lo, hi, n, color, name, row=None, show=True, unit=""):
+def _band_traces(fig, x, c, lo, hi, n, color, name, row=None, show=True, unit="", sm=1.0):
     kw = dict(row=row, col=1) if row else {}
     ok = np.isfinite(lo) & np.isfinite(hi)
     if ok.any():
@@ -243,7 +243,7 @@ def _band_traces(fig, x, c, lo, hi, n, color, name, row=None, show=True, unit=""
         fig.add_trace(go.Scatter(x=xb, y=yb, fill="toself", fillcolor=_rgba(color, 0.18), line=dict(width=0),
                                  hoverinfo="skip", showlegend=False, name=f"{name} band"), **kw)
     fig.add_trace(go.Scatter(x=x, y=c, mode="lines", name=name, line=dict(color=color, width=2),
-                             customdata=n, showlegend=show,
+                             customdata=n, showlegend=show, meta={"sm": sm} if sm else None,
                              hovertemplate=f"{name}: %{{y:.3g}}{unit} (n = %{{customdata}})<extra></extra>"), **kw)
 
 
@@ -279,7 +279,8 @@ def combined_figure(S, F, stat, alignment, ref, lights_on, darks, show_each, sig
                 c, lo, hi = np.where(few, np.nan, c), np.where(few, np.nan, lo), np.where(few, np.nan, hi)
             what = ("465" if S2 is not None else "signal") if M_ is S else "food"
             name = (f"{g} " if len(groups) > 1 else "") + what + f" (n = {len(sel)})"
-            _band_traces(fig, M_["x"], c, lo, hi, n, col, name, row=row, show=(M_ is S or len(groups) > 1))
+            _band_traces(fig, M_["x"], c, lo, hi, n, col, name, row=row, show=(M_ is S or len(groups) > 1),
+                         sm=1.0 if M_ is S else None)
             if M_ is S and S2 is not None:
                 sel2 = [i for i, gg in enumerate(S2["groups"]) if gg == g]
                 if sel2:
@@ -313,7 +314,7 @@ def _overlay_whole(fig, S_whole, stat, min_n=1):
         if min_n > 1:
             c = np.where(n < min(min_n, len(sel)), np.nan, c)
         name = (f"{g} " if len(groups) > 1 else "") + "whole recording"
-        fig.add_trace(go.Scatter(x=S_whole["x"], y=c, mode="lines", name=name,
+        fig.add_trace(go.Scatter(x=S_whole["x"], y=c, mode="lines", name=name, meta={"sm": 1.0},
                                  line=dict(color="#94a3b8", width=1.8, dash="dot"),
                                  hovertemplate=name + ": %{y:.3g}<extra></extra>"), row=1, col=1)
 
@@ -346,11 +347,12 @@ def each_figure(S, F_counts, members, alignment, ref, lights_on, darks, layout, 
         fig = go.Figure()
         for i, nm in enumerate(names):
             col = PALETTE[i % len(PALETTE)]
-            fig.add_trace(go.Scatter(x=S["x"], y=S["M"][i], mode="lines", name=S["animals"][i],
+            fig.add_trace(go.Scatter(x=S["x"], y=S["M"][i], mode="lines", name=S["animals"][i], meta={"sm": 1.0},
                                      line=dict(color=col, width=1.4), legendgroup=str(i),
                                      hovertemplate=f"{S['animals'][i]}: %{{y:.3g}}<extra></extra>"))
             if S2 is not None and i < len(S2["M"]):
                 fig.add_trace(go.Scatter(x=S2["x"], y=S2["M"][i], mode="lines", name=f"{S['animals'][i]} 405",
+                                         meta={"sm": 1.0},
                                          line=dict(color=col, width=1.0, dash="dot"), legendgroup=str(i),
                                          showlegend=False,
                                          hovertemplate=f"{S['animals'][i]} 405: %{{y:.3g}}<extra></extra>"))
@@ -376,7 +378,8 @@ def each_figure(S, F_counts, members, alignment, ref, lights_on, darks, layout, 
     for i in range(k):
         row = i + 1
         y = S["M"][i]
-        fig.add_trace(go.Scatter(x=S["x"], y=y, mode="lines", name="465" if S2 is not None else S["animals"][i],
+        fig.add_trace(go.Scatter(x=S["x"], y=y, mode="lines", meta={"sm": 1.0},
+                                 name="465" if S2 is not None else S["animals"][i],
                                  showlegend=bool(S2 is not None and i == 0), legendgroup="465",
                                  line=dict(color=_SIG, width=1.2),
                                  hovertemplate=f"{S['animals'][i]}" + (" 465" if S2 is not None else "")
@@ -384,6 +387,7 @@ def each_figure(S, F_counts, members, alignment, ref, lights_on, darks, layout, 
                       row=row, col=1, secondary_y=False)
         if S2 is not None and i < len(S2["M"]):
             fig.add_trace(go.Scatter(x=S2["x"], y=S2["M"][i], mode="lines", name="405", showlegend=(i == 0),
+                                     meta={"sm": 1.0},
                                      legendgroup="405", line=dict(color=_UV, width=1.1),
                                      hovertemplate=f"{S['animals'][i]} 405: %{{y:.4g}}<extra></extra>"),
                           row=row, col=1, secondary_y=own_axis_405)
@@ -1643,13 +1647,14 @@ def _baseline_response_table(members, alignment, ref, end_x, base_min, sig_label
                                              fillcolor=_rgba(col, 0.2), line_width=0, hoverinfo="skip",
                                              showlegend=False, legendgroup=g))
                 fig.add_trace(go.Scatter(x=tx / unit, y=gc, mode="lines", name=f"{g} ({stat}, n={M.shape[0]})",
+                                         meta={"sm": float(unit)},
                                          line=dict(color=col, width=2.6), legendgroup=g))
             fig.add_vline(x=0, line=dict(color="#2563eb", width=1.4, dash="dot"))
             fig.update_layout(template="plotly_white", height=int(460 * h), margin=dict(l=60, r=20, t=40, b=50),
                               legend=dict(orientation="h", y=1.1, x=0), hovermode="x unified",
                               xaxis_title=f"{'minutes' if unit == 60 else 'seconds'} from the end of the baseline",
                               yaxis_title="z against the baseline")
-            st.plotly_chart(fig, width="stretch", key="grp_bl_fig")
+            gt.plot(fig, "grp_bl_fig")
             gh.show("group_baseline_response")
         tab = pd.DataFrame(rows)
         st.dataframe(tab.round(3), width="stretch", hide_index=True)
@@ -2143,6 +2148,7 @@ def _avg_response_view(members, norm, base_min, bl_end, alignment, ref, gap, min
                                      fill="toself", fillcolor=_rgba(col, 0.22), line_width=0, hoverinfo="skip",
                                      showlegend=False, legendgroup=g), row=1, col=1)
         fig.add_trace(go.Scatter(x=tax, y=gc, mode="lines", line=dict(color=col, width=2.4), legendgroup=g,
+                                 meta={"sm": 1.0},
                                  name=f"{g} (n = {M.shape[0]} animals)"), row=1, col=1)
         mp, mq = np.mean(pres), np.mean(posts)
         sp = np.std(pres, ddof=1) / np.sqrt(len(pres)) if len(pres) > 1 else 0
@@ -2162,7 +2168,7 @@ def _avg_response_view(members, norm, base_min, bl_end, alignment, ref, gap, min
                       legend=dict(orientation="h", yanchor="bottom", y=1.08, x=0), hovermode="closest",
                       font=dict(color="#111827"))
     fig.update_annotations(font=dict(size=13))
-    st.plotly_chart(fig, width="stretch", config=config, key="grp_ar_fig")
+    gt.plot(fig, "grp_ar_fig", config=config)
     gh.show("group_avg_response", stat=stat)
     tab = pd.DataFrame(rows)
     from scipy import stats as ss
@@ -2255,14 +2261,14 @@ def _lights_view(members, stat, sig_label, config, h):
             fig.add_trace(go.Scatter(x=np.r_[grid[okb], grid[okb][::-1]], y=np.r_[ghi[okb], glo[okb][::-1]],
                                      fill="toself", fillcolor=_rgba(col, 0.22), line_width=0, hoverinfo="skip",
                                      showlegend=False))
-        fig.add_trace(go.Scatter(x=grid, y=gc, mode="lines", line=dict(color=col, width=2.4),
+        fig.add_trace(go.Scatter(x=grid, y=gc, mode="lines", line=dict(color=col, width=2.4), meta={"sm": 60.0},
                                  name=f"{g} (n = {M.shape[0]} animals)"))
     fig.add_vline(x=0, line=dict(color="#111827", width=1.3, dash="dot"))
     fig.update_layout(template="plotly_white", height=int(440 * h), margin=dict(l=70, r=20, t=40, b=60),
                       xaxis_title=f"minutes from {which.lower()} ({gt.fmt_tod(hour)})",
                       yaxis_title="z (baseline SD)" if use_z else "% change from the baseline",
                       legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0), font=dict(color="#111827"))
-    st.plotly_chart(fig, width="stretch", config=config, key="grp_lt_fig")
+    gt.plot(fig, "grp_lt_fig", config=config)
     gh.show("group_lights", stat=stat)
     tab = pd.DataFrame(rows)
     st.dataframe(tab.round(4), hide_index=True, width="stretch")

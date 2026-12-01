@@ -44,8 +44,8 @@ HELP = {
         terms=[]),
     "main_dff": dict(
         what="The corrected signal (dF/F) over the whole recording.",
-        colours=["orange-red = dF/F", "thick blue = sliding mean (when on)", "blue / amber bands = your custom "
-                 "baseline and response window (when set)"],
+        colours=["faint orange = dF/F", "bold orange = its sliding mean (switch and window above the graph)",
+                 "blue / amber bands = your custom baseline and response window (when set)"],
         read=["Above 0 = more activity than usual; below 0 = less.",
               "Use the sliding mean to see slow trends over hours; switch it off to see single events."],
         careful="",
@@ -221,8 +221,16 @@ _STAT = {"Mean ± SEM": ("mean", "± SEM (how sure we are of the mean)"),
          "Mean ± SD": ("mean", "± SD (how much animals differ)")}
 
 
+SM_LINE = "a faint line with a bold line of the same colour = the signal and its sliding mean (switch above the graph)"
+SM_VIEWS = {"group_combined", "group_each", "group_lights", "lights_single", "group_avg_response",
+            "group_meal_aligned", "group_baseline_response", "custom_baseline", "group_signal_check"}
+
+
 def text(name, **kw):
-    h = HELP[name]
+    h = dict(HELP[name])
+    if name in SM_VIEWS:
+        h["colours"] = list(h["colours"]) + [SM_LINE]
+        h["terms"] = list(h.get("terms", [])) + (["sliding mean"] if "sliding mean" not in h.get("terms", []) else [])
     stat = kw.get("stat", "Mean ± SEM")
     kw.setdefault("stat_centre", _STAT.get(stat, ("mean", ""))[0])
     kw.setdefault("stat_band", _STAT.get(stat, ("", "spread"))[1])

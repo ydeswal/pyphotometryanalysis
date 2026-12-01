@@ -19,9 +19,9 @@ OLD_MODES = {"My baseline": MODES[1], "Compare both": MODES[2]}
 SCALES = ["Baseline SD", "Whole-recording SD"]
 PRESETS = ["Drag on the graph or type the times", "The X min before a time", "The X min before lights off",
            "The X min before lights on", "The first X min of the recording"]
-NAMES = ("mode", "sig", "drag", "a", "b", "ra", "rb", "scale", "sm_on", "sm_w")
+NAMES = ("mode", "sig", "drag", "a", "b", "ra", "rb", "scale", "sm_on", "sm_w", "sm_sig")
 DEFAULTS = {"mode": MODES[0], "sig": "z-score", "drag": "Baseline", "a": "", "b": "", "ra": "", "rb": "",
-            "scale": SCALES[0], "sm_on": False, "sm_w": "0:01:00"}
+            "scale": SCALES[0], "sm_on": False, "sm_w": "0:01:00", "sm_sig": True}
 
 
 def _parse_time(text, clock_start):
@@ -66,7 +66,12 @@ def _store(key, duration=None):
     store = st.session_state.setdefault(_k(key, "store"), dict(DEFAULTS))
     if duration is not None and not store.get("_sm_set"):
         on, w, _ = sc.recommend_smoothing(duration)
-        store.update(sm_on=bool(on), sm_w=gt.fmt_hms(w, 0), _sm_set=True)
+        gw = gt._parse_window(gt.SM_WINDOW)
+        if gw and gw > 0:
+            w = gw
+        if gt.SM_MODE != "Automatic":
+            on = gt.SM_MODE == "On"
+        store.update(sm_on=bool(on), sm_w=gt.fmt_hms(w, 0), sm_sig=bool(gt.SM_SHOW_SIGNAL), _sm_set=True)
     store["mode"] = OLD_MODES.get(store.get("mode"), store.get("mode", MODES[0]))
     return store
 
@@ -110,6 +115,7 @@ def _cfg(key, vals, t_min, t_max, clock_start):
     return {"key": key, "mode": mode, "signal": vals.get("sig", "z-score"), "drag": vals.get("drag", "Baseline"),
             "base": base, "resp": resp, "t_min": t_min, "t_max": t_max,
             "scale": vals.get("scale", SCALES[0]), "smooth_s": float(sm) if sm and sm > 0 else 0.0,
+            "sm_sig": bool(vals.get("sm_sig", True)),
             "on": bool(base is not None and mode != MODES[0])}
 
 
@@ -147,8 +153,10 @@ def controls(key, df, roi, clock_start=None):
         row2[1].toggle("Sliding mean", key=_k(key, "sm_on"), help=sc.SMOOTHING_HELP)
         row2[2].text_input("Window (H:MM:SS)", key=_k(key, "sm_w"),
                            disabled=not st.session_state.get(_k(key, "sm_on")))
-        row2[3].caption("The sliding mean only changes what is drawn. The baseline mean and SD always come from "
-                        "the unsmoothed signal.")
+        row2[3].checkbox("Show the signal too", key=_k(key, "sm_sig"),
+                         disabled=not st.session_state.get(_k(key, "sm_on")),
+                         help="The sliding mean only changes what is drawn. The baseline mean and SD always come "
+                              "from the unsmoothed signal.")
         with st.expander("Set the baseline with a preset (e.g. the minutes before lights off)", expanded=False):
             pc = st.columns([2.2, 0.9, 1.6, 0.9])
             preset = pc[0].selectbox("Baseline =", PRESETS, key=_k(key, "preset"))
@@ -276,11 +284,17 @@ def explorer(df, roi, cfg, key, clock_start=None, height=460):
         draw.append((custom, "Custom baseline", CUSTOM_C))
     fig = go.Figure()
     for yy, name, colr in draw:
-        ys = bl.smooth_by_time(t, yy, sm) if sm > 0 else yy
-        tt, vv = _thin(t, ys)
-        width = 2.4 if (mode == MODES[2] and name == "Whole recording") else 1.1
-        fig.add_trace(go.Scattergl(x=tt, y=vv, mode="lines", line=dict(color=colr, width=width), name=name,
-                                   hovertemplate=name + ": %{y:.3g}<extra></extra>"))
+        base_w = 2.4 if (mode == MODES[2] and name == "Whole recording") else 1.1
+        if sm <= 0 or cfg.get("sm_sig", True):
+            tt, vv = _thin(t, yy)
+            fig.add_trace(go.Scattergl(x=tt, y=vv, mode="lines", name=name, opacity=0.35 if sm > 0 else 1.0,
+                                       line=dict(color=colr, width=1.0 if sm > 0 else base_w),
+                                       hovertemplate=name + ": %{y:.3g}<extra></extra>"))
+        if sm > 0:
+            tt, vv = _thin(t, bl.smooth_by_time(t, yy, sm))
+            lab = f"{name} · sliding mean"
+            fig.add_trace(go.Scattergl(x=tt, y=vv, mode="lines", name=lab, line=dict(color=colr, width=2.6),
+                                       hovertemplate=lab + ": %{y:.3g}<extra></extra>"))
     fig.add_hline(y=0, line=dict(color="#64748b", width=1, dash="dot"))
     shade(fig, dict(cfg, mode=MODES[2]))
     vals, labs = gt.axis_ticks(float(np.nanmin(t)), float(np.nanmax(t)), clock_start)
@@ -437,6 +451,7 @@ def lights_panel(df, roi, key, clock_start=None, height=460):
                                  y=np.r_[R["mean"] + R["sem"], (R["mean"] - R["sem"])[::-1]], fill="toself",
                                  fillcolor="rgba(0,114,178,0.18)", line_width=0, hoverinfo="skip", showlegend=False))
     fig.add_trace(go.Scatter(x=R["x_min"], y=R["mean"], mode="lines", line=dict(color=CUSTOM_C, width=2.6),
+                             meta={"sm": 60.0},
                              name=f"mean ± SEM (n = {len(R['curves'])})" if len(R["curves"]) > 1 else "this day"))
     fig.add_vline(x=0, line=dict(color="#111827", width=1.4, dash="dot"))
     fig.add_annotation(x=0, y=1.0, yref="paper", text=which.lower(), showarrow=False, xanchor="left", yanchor="top",
@@ -445,7 +460,7 @@ def lights_panel(df, roi, key, clock_start=None, height=460):
                       xaxis_title=f"minutes from {which.lower()} ({gt.fmt_tod(hour)})", yaxis_title=unit,
                       legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0), hovermode="x unified",
                       font=dict(color="#111827"))
-    st.plotly_chart(fig, width="stretch", key=_k(key, "lfig"))
+    gt.plot(fig, _k(key, "lfig"))
     import graph_help as gh
     gh.show("lights_single", pre=pre, win=win, which=which.lower())
     tab = pd.DataFrame(R["rows"])

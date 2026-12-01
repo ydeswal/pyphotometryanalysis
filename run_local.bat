@@ -58,7 +58,7 @@ echo.
 echo Starting the app... it opens in your browser at http://localhost:8501
 echo Keep this window open while you use it. Close it to stop.
 echo.
-"%VPY%" -m streamlit run app.py --server.maxUploadSize 4096 --browser.gatherUsageStats false
+"%VPY%" -m streamlit run app.py --server.address localhost --server.maxUploadSize 4096 --browser.gatherUsageStats false
 echo.
 echo The app stopped.
 pause
