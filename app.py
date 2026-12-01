@@ -5,12 +5,13 @@ import subprocess
 import sys
 import zipfile
 
-# Which of this app's own modules were already in memory before this run
-# (loaded by an earlier run, possibly from older files). See
-# _reload_changed_modules() below.
+LIB = Path(__file__).resolve().parent / "lib"
+if str(LIB) not in sys.path:
+    sys.path.insert(0, str(LIB))
+
 _PP_PRELOADED = {n for n in ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret",
                              "signal_check", "plexon", "intake", "baseline", "fed_view", "group_analysis",
-                             "longitudinal", "group_view", "baseline_view", "recording_tools", "ai_chat")
+                             "longitudinal", "group_view", "baseline_view", "graph_help", "recording_tools", "ai_chat")
                  if n in sys.modules}
 import io
 import json
@@ -21,16 +22,9 @@ from scipy.signal import butter, sosfiltfilt
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-# Shared, validated maths + UI modules.
 import photometry_core as pc
 import lickometer as lk
 
-# --------------------------------------------------------------------------
-# lickometer.py must be at least this version, or the lick features below
-# silently do not exist. These two files are updated together; deploying one
-# without the other is an easy mistake and produces a confusing error a long
-# way from its cause.
-# --------------------------------------------------------------------------
 LICKOMETER_REQUIRED = "2.0"
 
 
@@ -69,24 +63,16 @@ import signal_check as sc
 import plexon
 import intake
 import baseline_view
+import graph_help
 import recording_tools
 
 
 def _reload_changed_modules():
-    """
-    Keep this app's own modules in step with the files on disk.
-
-    Streamlit Cloud pulls new files while the app keeps running. A module
-    imported before the update would otherwise stay old in memory while
-    app.py is new, giving errors such as "unexpected keyword argument" or
-    KeyError: 'ai_chat' until the app is rebooted. Any module whose file
-    changed since it was loaded is reloaded, and so is everything after it
-    in this list (they may depend on it).
-    """
+    """Keep this app's own modules in step with the files on disk."""
     import importlib
     import os
     order = ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
-             "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view",
+             "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view", "graph_help",
              "recording_tools", "ai_chat")
     stamps = sys.__dict__.setdefault("_pp_module_mtimes", {})
     changed = False
@@ -105,15 +91,12 @@ def _reload_changed_modules():
                 importlib.reload(mod)
                 changed = True
             except Exception:
-                continue                # a half-written file: the next run tries again
+                continue
         stamps[name] = mt
 
 
 _reload_changed_modules()
 
-# =============================================================================
-# PAGE STYLE: SMALL HEADER + WIDE GRAPH WORKSPACE
-# =============================================================================
 
 st.set_page_config(
     page_title="Photometry Analysis",
@@ -121,9 +104,6 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# A single scoped stylesheet lives in theme.py, and base colours come from
-# .streamlit/config.toml. The three overlapping !important blocks that used to
-# sit here were what broke the sidebar multiselect chips.
 th.inject_theme()
 
 th.page_header(
@@ -132,24 +112,15 @@ th.page_header(
     mark="FP",
 )
 
-# =============================================================================
-# JONES-STYLE PROCESSING SETTINGS FOR CSV INPUTS
-# =============================================================================
 
-# Defaults now come from photometry_core so the .ppd route and the .csv route
-# cannot drift apart again. Previously this file used a 1 Hz low-pass, a 60 s
-# rolling regression and an F0 taken from the 405 channel, while ana.py used a
-# 10 Hz low-pass, a global fit and an F0 taken from the 465 channel. The same
-# animal therefore gave two different answers depending on which file you
-# uploaded.
-LOWPASS_HZ = pc.DEFAULTS["lowpass_hz"]          # 10.0
+LOWPASS_HZ = pc.DEFAULTS["lowpass_hz"]
 FILTER_ORDER = pc.DEFAULTS["filter_order"]
-REGRESSION_WINDOW_SEC = 60.0                     # retained for legacy settings display
+REGRESSION_WINDOW_SEC = 60.0
 BASELINE_PERCENTILE = pc.DEFAULTS["f0_percentile"]
 EXPORT_HZ_DEFAULT = 1.0
 
 PLOTLY_CONFIG = {
-    "scrollZoom": False,  # prevents mouse/trackpad scroll from zooming graphs
+    "scrollZoom": False,
     "displaylogo": False,
     "responsive": True,
     "modeBarButtonsToRemove": ["lasso2d", "select2d"],
@@ -163,10 +134,6 @@ def graph_color(name):
     return st.session_state.get(f"color_{name}", DEFAULT_GRAPH_COLORS.get(name, "#111111"))
 
 
-# =============================================================================
-# HELPERS
-# =============================================================================
-
 def seconds_to_hms(seconds):
     seconds = int(round(float(seconds)))
     h = seconds // 3600
@@ -175,19 +142,8 @@ def seconds_to_hms(seconds):
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
-
 def parse_hms_to_seconds(value, default_seconds=0.0, label="time"):
-    """
-    Parse HH:MM:SS, MM:SS, or SS into seconds.
-
-    Examples:
-      06:26:51 -> 23211 seconds
-      26:51    -> 1611 seconds
-      90       -> 90 seconds
-
-    The app uses seconds internally for plotting, but all user-facing time inputs
-    are HH:MM:SS-style strings.
-    """
+    """Parse HH:MM:SS, MM:SS, or SS into seconds."""
     if value is None:
         return float(default_seconds), None
     raw = str(value).strip()
@@ -231,14 +187,7 @@ def time_axis_unit(span_sec):
 
 
 def make_time_ticks(min_sec, max_sec, n=None):
-    """
-    Clean tick positions (in seconds, the internal x unit) and labels in the
-    unit that suits the recording length. Hover still shows HH:MM:SS.
-
-    The previous version always ticked every hour; on a recording shorter than
-    an hour no tick fell inside the data, so the axis read "Time (hours)" with
-    no numbers on it.
-    """
+    """Clean tick positions (in seconds, the internal x unit) and labels in the"""
     min_sec = float(min_sec) if np.isfinite(min_sec) else 0.0
     max_sec = float(max_sec) if np.isfinite(max_sec) else min_sec + 1.0
     if max_sec <= min_sec:
@@ -260,8 +209,7 @@ def make_time_ticks(min_sec, max_sec, n=None):
 
 
 def apply_hms_xaxis(fig, df, rows=None):
-    """Time axis following the sidebar's "Time labels" choice: clock time and/or time into the
-    recording (s / min / h depending on length when there is no clock). HH:MM:SS on hover."""
+    """Time axis following the sidebar's "Time labels" choice: clock time and/or time into the"""
     if "time_sec" not in df.columns or df.empty:
         return fig
     min_sec = float(np.nanmin(df["time_sec"]))
@@ -340,12 +288,6 @@ def standardize_time(df):
 
     df = df.dropna(subset=["time_sec"]).sort_values("time_sec").reset_index(drop=True)
 
-    # Only convert milliseconds to seconds when the input truly looks like ms.
-    #
-    # IMPORTANT:
-    # A 48-hour recording in seconds has max(time_sec) around 172800.
-    # The old rule divided any long recording by 1000, which made 48 hours
-    # display as ~2 minutes 53 seconds. Do not use max(time_sec) alone.
     time_col_lower = str(time_col).lower()
     time_values = df["time_sec"].to_numpy(dtype=float)
     diffs = np.diff(time_values)
@@ -441,14 +383,7 @@ def find_raw_channel_columns(df, roi):
 
 
 def dff_percent_column(df, roi):
-    """
-    Name of the dF/F0 column in PERCENT.
-
-    The pipeline stores {roi}_dFF as a ratio (0.05 = 5 %), exactly as the
-    paper defines dF/F0. The old graphs labelled that ratio "dFF (%)", so a 5 %
-    change was printed as "0.05 %". A percent column is now added and the
-    graphs use it.
-    """
+    """Name of the dF/F0 column in PERCENT."""
     pc_col = f"{roi}_dFF_percent"
     if pc_col not in df.columns and f"{roi}_dFF" in df.columns:
         df[pc_col] = 100.0 * pd.to_numeric(df[f"{roi}_dFF"], errors="coerce")
@@ -499,29 +434,7 @@ def normalize_processed_column_names(df, roi):
 
 
 def process_raw_csv_dataframe(df, roi, settings=None):
-    """
-    Process a raw two-channel CSV through the shared, validated pipeline.
-
-    Three bugs in the previous version of this function are fixed here.
-
-    1. F0 came from the isosbestic channel:
-           f0 = percentile(uv_raw, 10);  dFF = 100 * deltaF / f0
-       F0 is baseline fluorescence of the *signal*. Taking it from the raw 405
-       channel divides by a different physical quantity on a different scale, so
-       every dF/F magnitude produced by the CSV route was wrong. dF/F is now
-       deltaF divided by a baseline derived from the 465 channel.
-
-    2. The regression was fitted on filtered traces but applied to raw ones:
-           uv_fit = slope * uv_raw + intercept;  delta_f = sig_raw - uv_fit
-       That reinjected all the high-frequency noise the filter had just removed.
-       deltaF is now computed entirely from the filtered traces.
-
-    3. The isosbestic was fitted with ordinary least squares. Real calcium
-       transients are genuine 465-only divergences, and OLS treats them as error
-       and pulls the fit toward them, subtracting away part of the real signal.
-       The default is now IRLS (Huber), per Keevers & Jean-Richard-dit-Bressel
-       (2025), with OLS still selectable.
-    """
+    """Process a raw two-channel CSV through the shared, validated pipeline."""
     df = standardize_time(df)
     uv_col, sig_col = find_raw_channel_columns(df, roi)
     if uv_col is None or sig_col is None:
@@ -609,22 +522,7 @@ def filter_visual_window(df, start_sec, end_sec):
 
 
 def apply_crop_to_results(results, roi, start_sec, end_sec, recompute_stats=True):
-    """
-    Physically crop every loaded recording and re-zero its time axis.
-
-    This is different from the "visual crop window", which only changes what is
-    drawn. Cropping here changes the data: samples outside the window are
-    dropped and the requested start becomes t = 0. Crop a 48 h recording at
-    24:00:00 and what was hour 24 is now hour 0, hour 25 is hour 1, and the
-    downloaded CSV matches what is on screen.
-
-    recompute_stats
-        After cropping, the retained window IS the recording, so its z-score
-        should describe that window. With this on, z-dF/F is recomputed from the
-        cropped dF/F. With it off, the original whole-session z-score is kept,
-        which is what you want if you are comparing a cropped segment against
-        statistics defined over the full session.
-    """
+    """Physically crop every loaded recording and re-zero its time axis."""
     out = []
     for r in results:
         df, offset = pc.crop_and_rezero(r["df"], start_sec, end_sec, rezero=True)
@@ -739,10 +637,7 @@ def signal_columns(df, roi):
 
 
 def apply_visual_exclusions(df, roi, exclusions, mode="blank"):
-    """
-    Hide selected time periods visually only.
-    The full processed CSV stored in session_state is not changed.
-    """
+    """Hide selected time periods visually only."""
     if not exclusions:
         return df
 
@@ -760,7 +655,6 @@ def apply_visual_exclusions(df, roi, exclusions, mode="blank"):
     if mode == "remove_rows":
         return df2.loc[~mask_all].copy()
 
-    # Default: blank signal values with NaN, preserving the true time axis.
     for c in signal_columns(df2, roi):
         df2.loc[mask_all, c] = np.nan
     return df2
@@ -805,27 +699,10 @@ def add_visual_exclusion_shapes(fig, exclusions, rows, show=True):
 
 
 def add_events_to_fig(fig, events, rows, show_labels=True, x_span=None):
-    """
-    Add event lines, optional duration shading, and non-colliding labels.
-
-    Labels used to sit at a fixed y = 1.04 in paper coordinates, directly on top
-    of the subplot title, and every event used the same height, so events close
-    together in time printed on top of each other. Two changes:
-
-      * Labels are drawn just inside the top of the first panel rather than
-        above it, so they can never collide with the subplot title.
-      * Labels are staggered across three levels. Each event takes the highest
-        free level whose previous label is far enough away in x, so neighbouring
-        events step down instead of overlapping.
-
-    Each annotation is tagged name="pp_event" so finish_fig leaves its styling
-    alone. Without the tag, finish_fig's blanket update_annotations() call
-    repainted every event label to size-14 black and shifted it upward.
-    """
+    """Add event lines, optional duration shading, and non-colliding labels."""
     if not events:
         return fig
 
-    # Work out the x range so "far enough away" means something in data units.
     if x_span is None:
         xs = []
         for tr in fig.data:
@@ -837,7 +714,7 @@ def add_events_to_fig(fig, events, rows, show_labels=True, x_span=None):
         x_span = (max(b for _, b in xs) - min(a for a, _ in xs)) if xs else 0.0
     min_sep = (x_span * 0.13) if x_span else 0.0
 
-    LEVELS = [0.97, 0.87, 0.77]        # fraction of the first panel's height
+    LEVELS = [0.97, 0.87, 0.77]
     last_x_at_level = [-np.inf] * len(LEVELS)
     label_row = rows[0] if rows else 1
 
@@ -877,7 +754,6 @@ def add_events_to_fig(fig, events, rows, show_labels=True, x_span=None):
         if not show_labels:
             continue
 
-        # Take the highest level that is clear at this x position.
         level = len(LEVELS) - 1
         for i in range(len(LEVELS)):
             if start_s - last_x_at_level[i] >= min_sep:
@@ -901,10 +777,6 @@ def add_events_to_fig(fig, events, rows, show_labels=True, x_span=None):
         )
     return fig
 
-
-# NOTE: finish_fig / make_overview_figure / make_raw_independent_figure were
-# previously defined twice. The shadowed first copies have been removed; the
-# live definitions are in the FIGURES section below.
 
 def make_processed_figure(df, roi, limits=None, events=None, exclusions=None, show_exclusions=True, show_event_labels=True, height=760):
     fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.055,
@@ -944,7 +816,6 @@ def make_dual_delta_dff_figure(df, roi, limits=None, events=None, exclusions=Non
             fig.update_yaxes(range=list(limits["deltaF"]), secondary_y=False)
         if limits.get("dFF") is not None:
             fig.update_yaxes(range=list(limits["dFF"]), secondary_y=True)
-    # Single-panel dual-axis graph: add visual markers without row/col args.
     if show_exclusions:
         for ex in exclusions or []:
             start, end = get_start_end_seconds(ex)
@@ -993,11 +864,6 @@ def make_zip_from_results(results, roi):
     return buffer.read()
 
 
-
-# =============================================================================
-# OVERRIDES: light-mode Plotly styling, HH:MM:SS hover, and one main dFF graph
-# =============================================================================
-
 def _preview_12h(df):
     """Copy of a data preview with clock_time shown in 12-hour form (the CSV keeps ISO time)."""
     if df is None or "clock_time" not in df.columns:
@@ -1012,12 +878,9 @@ def apply_hms_hover(fig, df):
     if df is None or "elapsed_hhmmss" not in df.columns:
         return fig
     hms = df["elapsed_hhmmss"].astype(str).to_numpy()
-    # Wall-clock time (from the PC clock or the header start time) when the
-    # recording carries one, so a point on the trace can be matched to a FED3
-    # or lickometer log by its clock time.
     clock = None
     if "clock_time" in df.columns:
-        clock = gt.iso_to_12h(df["clock_time"].astype(str).str.slice(0, 23).to_numpy())  # MM-DD h:MM:SS.fff PM
+        clock = gt.iso_to_12h(df["clock_time"].astype(str).str.slice(0, 23).to_numpy())
     n = len(hms)
     for trace in fig.data:
         try:
@@ -1056,17 +919,12 @@ def finish_fig(fig, height, show_legend=True, df=None):
             bgcolor="rgba(255,255,255,0.92)",
             bordercolor="#cbd5e1",
             borderwidth=1,
-            # Without an explicit font the legend text rendered almost white on
-            # white and was effectively invisible.
             font=dict(color="#111827", size=12),
             itemwidth=40,
         ),
         showlegend=show_legend,
     )
 
-    # Restyle subplot titles only. The previous blanket update_annotations()
-    # call also hit the event labels, overriding their size and colour and
-    # shifting them up into the titles.
     for ann in fig.layout.annotations:
         if getattr(ann, "name", None) == "pp_event":
             continue
@@ -1112,7 +970,6 @@ def make_overview_figure(df, roi, limits=None, events=None, exclusions=None, sho
         fig.add_trace(go.Scatter(x=x, y=df[f"{roi}_sig_raw"], mode="lines", name="Sig Raw / 465", line=dict(color=graph_color("sig_raw"))), row=1, col=1)
     fcol = filtered_signal_column(df, roi)
     if fcol is not None:
-        # The fit is made against the FILTERED 465, so that is what it is checked against.
         fig.add_trace(go.Scatter(x=x, y=df[fcol], mode="lines", name="465 (filtered, fitted target)", showlegend=False, line=dict(color=graph_color("sig_raw"))), row=2, col=1)
     if f"{roi}_uv_raw" in df.columns:
         fig.add_trace(go.Scatter(x=x, y=df[f"{roi}_uv_raw"], mode="lines", name="UV Raw / 405", line=dict(color=graph_color("uv_raw"))), row=1, col=1)
@@ -1186,18 +1043,7 @@ def make_main_dff_figure(df, roi, limits=None, events=None, exclusions=None, sho
 
 
 def get_zscore_values(df, roi, source="z-dFF column"):
-    """
-    Return a z-score trace for the long-term z-score visualization.
-
-    Preferred/default source:
-      {roi}_z_dFF if it exists.
-
-    Fallback:
-      z-score the dFF or Delta-F column:
-          z = (trace - mean(trace)) / SD(trace)
-
-    This is a visualization layer. It does not overwrite the processed CSV.
-    """
+    """Return a z-score trace for the long-term z-score visualization."""
     if source == "z-dFF column" and f"{roi}_z_dFF" in df.columns:
         z = pd.to_numeric(df[f"{roi}_z_dFF"], errors="coerce").to_numpy(dtype=float)
         label = "z-dFF"
@@ -1225,11 +1071,7 @@ def get_zscore_values(df, roi, source="z-dFF column"):
 
 
 def sliding_window_mean_by_time(time_sec, values, window_sec=1800.0, centered=True):
-    """
-    Time-aware sliding mean.
-
-    Default window_sec = 1800 seconds = 30 minutes.
-    """
+    """Time-aware sliding mean."""
     time_sec = np.asarray(time_sec, dtype=float)
     values = np.asarray(values, dtype=float)
     if len(time_sec) == 0:
@@ -1273,10 +1115,7 @@ def get_zscore_and_smooth(df, roi, source="z-dFF column", window_sec=1800.0, cen
 
 
 def add_repeating_dark_shading(fig, df, dark_start_sec=43200.0, dark_duration_sec=43200.0, cycle_sec=86400.0, rows=(1,)):
-    """
-    Optional gray shading for repeated dark-cycle epochs.
-    Uses time_sec x-axis values, not decimal hours.
-    """
+    """Optional gray shading for repeated dark-cycle epochs."""
     if df is None or df.empty or "time_sec" not in df.columns:
         return fig
 
@@ -1326,13 +1165,7 @@ def make_zscore_sliding_mean_figure(
     dark_duration_sec=43200.0,
     cycle_sec=86400.0,
 ):
-    """
-    Long-term z-score graph:
-      black trace = raw z-score trace
-      blue trace  = sliding-window mean z-score trace
-
-    Default sliding mean window = 30 minutes.
-    """
+    """Long-term z-score graph:"""
     z, smooth, source_label = get_zscore_and_smooth(
         df, roi, source=source, window_sec=window_sec, centered=centered
     )
@@ -1393,11 +1226,7 @@ def make_zscore_sliding_mean_figure(
 
 
 def summarize_zscore_ranges(df, z, smooth, periods, analysis_trace="Sliding mean"):
-    """
-    Calculate z-score summary statistics for multiple time windows.
-
-    The graph display is visual-only; these calculations do not change the CSV.
-    """
+    """Calculate z-score summary statistics for multiple time windows."""
     rows = []
     time_sec = df["time_sec"].to_numpy(dtype=float)
 
@@ -1555,13 +1384,7 @@ def make_zscore_range_analysis_figure(
     show_average_line=True,
     show_range_annotations=True,
 ):
-    """
-    Z-score graph with user-defined time windows.
-
-    It uses the same z-score source and sliding-window size as the main z-score graph.
-    For each selected range, the app calculates average z-score, min z-score,
-    max z-score, and max-min range.
-    """
+    """Z-score graph with user-defined time windows."""
     z, smooth, source_label = get_zscore_and_smooth(
         df, roi, source=source, window_sec=window_sec, centered=centered
     )
@@ -1648,11 +1471,7 @@ def resolve_event_clock(ev, clock_start):
 
 
 def filter_events_for_context(events, recording_name, graph_kind, clock_start=None):
-    """
-    Filter event annotations so events can be applied only to selected recordings
-    and/or selected graph tabs. Events given as clock time are converted to this
-    recording's own time (needs its clock start).
-    """
+    """Filter event annotations so events can be applied only to selected recordings"""
     filtered = []
     for ev in events or []:
         target_recordings = ev.get("target_recordings", ["All recordings"])
@@ -1667,8 +1486,7 @@ def filter_events_for_context(events, recording_name, graph_kind, clock_start=No
 
 
 def render_zscore_display_controls(base_key, duration_sec=None, clock_start=None):
-    """Z-score controls shown inside the z-score graph tab/focus window. The sliding
-    mean starts on/off with the window recommended for this recording's length."""
+    """Z-score controls shown inside the z-score graph tab/focus window. The sliding"""
     st.markdown("#### Z-score display settings")
     rec_on, rec_w, rec_why = sc.recommend_smoothing(duration_sec or 0)
     c1, c2, c3 = st.columns([1.2, 1.0, 1.0])
@@ -1898,8 +1716,7 @@ def render_shared_notes(results):
         return
 
     def merged(texts):
-        """One text; numbers that differ between recordings become '…' (each recording's own values are in its
-        header and its Settings tab)."""
+        """One text; numbers that differ between recordings become '…' (each recording's own values are in its"""
         parts = [_re.split(f"({num})", t) for t in texts]
         out = []
         for i, piece in enumerate(parts[0]):
@@ -1918,19 +1735,15 @@ def render_shared_notes(results):
                     kind="warn" if kind == "warning" else "")
 
 
-METHODS_DOC = Path(__file__).with_name("METHODS_EXPLAINED.md")
+METHODS_DOC = LIB / "methods.md"
 
 
 def render_methods_doc(key):
     if METHODS_DOC.exists():
         st.markdown(METHODS_DOC.read_text(encoding="utf-8"))
     else:
-        st.info("METHODS_EXPLAINED.md was not found next to app.py.")
+        st.info("lib/methods.md was not found.")
 
-
-# =============================================================================
-# SIDEBAR CONTROLS
-# =============================================================================
 
 if "results" not in st.session_state:
     st.session_state["results"] = []
@@ -1955,10 +1768,6 @@ recording_target_options = ["All recordings"] + [
 
 with st.sidebar:
     with st.expander("Inputs", expanded=True):
-        # Uploaded files are written to a per-session folder on disk and the
-        # uploader is then reset. Streamlit otherwise keeps every uploaded
-        # file in server memory for as long as it sits in the widget - 360 MB
-        # for one 48 h PC-timestamped .ppd - on top of the analysis itself.
         st.session_state.setdefault("upload_gen", 0)
         st.session_state.setdefault("staged", {})
         _new_files = st.file_uploader(
@@ -1987,7 +1796,7 @@ with st.sidebar:
                         _rel = _x.relative_to(_unz).as_posix() if _unz in _x.parents else _x.name
                         st.session_state["staged"][_rel] = str(_x)
                     try:
-                        _dst.unlink()            # the unpacked copy is what is used
+                        _dst.unlink()
                     except OSError:
                         pass
                 else:
@@ -2029,14 +1838,11 @@ with st.sidebar:
         PYPHOT_CSV = {p for p in INTAKE["photometry"] if p.suffix.lower() == ".csv"}
         AUTO_FED_FILES = [str(p) for p in INTAKE["fed"]]
 
-        # ---- Plexon: ask, then pick fibre and wavelengths; pair event files with recordings
         PLEXON_OPTS = None
         _csv_kind = {p: plexon.sniff(p) for p in uploaded_files
                      if p.suffix.lower() == ".csv" and p not in PYPHOT_CSV}
         _plx = [p for p, k in _csv_kind.items() if k == "photometry"]
         _evf = [p for p, k in _csv_kind.items() if k == "events"]
-        # pyPhotometry (.ppd, or CSV in the app's own format) is assumed; the question appears only
-        # when a CSV has Plexon columns (RawF_<nm>_F<k>) or is a Plexon event list.
         if _plx or _evf:
             _ans = st.radio("These look like Plexon files. Are they?", ["Yes", "No"], index=0, horizontal=True,
                             key="plexon_answer",
@@ -2109,7 +1915,7 @@ with st.sidebar:
             st.session_state["fed_gen"] += 1
             st.rerun()
         _fed_files = {k: v for k, v in st.session_state["fed_staged"].items() if Path(v).exists()}
-        for _p in AUTO_FED_FILES:                     # FED3 files found among the main uploads / ZIP
+        for _p in AUTO_FED_FILES:
             _fed_files.setdefault(f"{Path(_p).parent.name}/{Path(_p).name}", _p)
         if _fed_files:
             _sig = tuple(sorted(_fed_files.values()))
@@ -2564,9 +2370,6 @@ with st.sidebar:
         manual_dff = st.text_input("dFF (%) y-scale", value="")
         manual_z = st.text_input("z-dFF y-scale", value="")
 
-# =============================================================================
-# RUN ANALYSIS
-# =============================================================================
 
 if "results" not in st.session_state:
     st.session_state["results"] = []
@@ -2592,14 +2395,9 @@ if run_clicked:
                 saved_files = []
                 total_mb = 0.0
                 for path in uploaded_files:
-                    # Already on disk (staged when uploaded), so nothing large
-                    # is held in memory here.
                     total_mb += path.stat().st_size / 1e6
                     saved_files.append(path)
 
-                # File size predicts duration and therefore memory. Read each
-                # header for its rate and sample size: a PC-timestamped .ppd is
-                # 16 bytes per sample, not 8.
                 approx_hours = 0.0
                 for p in saved_files:
                     try:
@@ -2632,12 +2430,11 @@ if run_clicked:
                 ppd_files = [p for p in saved_files if p.suffix.lower() == ".ppd" or p in PYPHOT_CSV]
                 csv_files = [p for p in saved_files if p.suffix.lower() == ".csv" and p not in PYPHOT_CSV]
 
-                # PPD files: run your existing ana.py
                 if ppd_files:
                     ppd_out = tmp / "ppd_outputs"
                     command = [
                         sys.executable,
-                        "ana.py",
+                        str(LIB / "ana.py"),
                         *[str(p) for p in ppd_files],
                         "--roi",
                         roi_name,
@@ -2651,7 +2448,7 @@ if run_clicked:
                     command += [
                         "--settings-json", json.dumps(PROC_SETTINGS),
                         "--export-hz", export_choice,
-                        "--no-static-plots",   # the app only reads the CSV
+                        "--no-static-plots",
                     ]
                     result = subprocess.run(command, capture_output=True, text=True)
 
@@ -2669,9 +2466,6 @@ if run_clicked:
                             try:
                                 df = pd.read_csv(csv_path)
                                 df = load_processed_csv_dataframe(df, roi_name)[0]
-                                # Full-rate digital event times written alongside
-                                # the processed CSV, so licking keeps its true
-                                # timing even though photometry is exported at 1 Hz.
                                 digital_events = {}
                                 for ev_path in csv_path.parent.glob("event_times_digital_*.csv"):
                                     ch = ev_path.stem.replace("event_times_", "")
@@ -2695,7 +2489,6 @@ if run_clicked:
                             except Exception as e:
                                 st.warning(f"Could not load PPD output CSV {csv_path.name}: {e}")
 
-                # CSV files: process or display directly
                 for csv_path in csv_files:
                     if csv_path in EVENT_FILES:
                         continue
@@ -2727,17 +2520,11 @@ if run_clicked:
         st.session_state["results"] = all_results + [d for d in st.session_state.get("derived_results", [])
                                                      if d["name"] not in _new]
 
-# =============================================================================
-# DISPLAY RESULTS
-# =============================================================================
 
 results = st.session_state.get("results", [])
-# Results made under another ROI label keep their own column prefix.
 if results:
     roi_name = detect_roi(results[0]["df"], roi_name)
 
-# Apply the physical crop before any figure, metric or download is produced, so
-# the graphs, the summary numbers and the exported CSV all agree.
 crop_offset_applied = 0.0
 if results and st.session_state.get("crop_enabled"):
     _n_before = len(results)
@@ -2756,13 +2543,7 @@ if results and st.session_state.get("crop_enabled"):
 
 
 def _clock_offset_sec(lick_start, rec_settings):
-    """
-    Seconds from a photometry recording's first sample to a lick file's t = 0,
-    when both carry wall-clock times; otherwise None.
-
-    Both are compared as local wall-clock times. A timezone-aware lick clock is
-    converted to the recording's UTC offset when the recording stored one.
-    """
+    """Seconds from a photometry recording's first sample to a lick file's t = 0,"""
     rec_start = (rec_settings or {}).get("start_clock_local")
     if lick_start is None or not rec_start:
         return None
@@ -2783,14 +2564,7 @@ def _clock_offset_sec(lick_start, rec_settings):
 
 
 def standalone_lick_section(file_obj, cfg):
-    """
-    Lick analysis with no photometry loaded.
-
-    The lickometer section proper lives inside the per-recording layout, so
-    without a .ppd or .csv it never rendered and a lick file alone produced an
-    empty page. Licks are worth looking at on their own - a LIQ HD export is a
-    complete 24 h drinking record whether or not there is fibre data beside it.
-    """
+    """Lick analysis with no photometry loaded."""
     st.divider()
     st.markdown("## Lickometer")
     ok, msg = _lickometer_status()
@@ -2835,7 +2609,6 @@ def standalone_lick_section(file_obj, cfg):
         x_unit_sec=3600.0 if load.duration_sec / 3600.0 > 2 else 1.0,
     )
 
-    # Per bottle, because pooling bottles hides a sipper that stopped working.
     rows = []
     for n_, t_ in sources.items():
         b_ = lk.detect_bouts(t_, cfg["inter_bout_sec"], cfg["min_licks_per_bout"])
@@ -2883,7 +2656,6 @@ def _ai_chat_panel(results, display_mode="(no recordings)"):
                      "align to": ss.get("fed_align_to")})
     if use_window:
         view["visual crop window (recording time)"] = f"{seconds_to_hms(start_sec)} to {seconds_to_hms(end_sec)}"
-    # Ruler points the user has placed on any graph (recording seconds).
     for k, v in ss.items():
         if isinstance(k, str) and k.endswith("_pts") and isinstance(v, list) and len(v) == 2:
             view[f"ruler points on graph '{k[:-4]}' (recording time)"] = " to ".join(
@@ -2905,7 +2677,6 @@ def _ai_chat_panel(results, display_mode="(no recordings)"):
                      "signal": ss.get("grp_kind"), "normalisation": ss.get("grp_norm"),
                      "group statistic": ss.get("grp_stat"), "meal definition": ss.get("grp_meal")})
         view["focus_default"] = [str(r["name"]) for r in results]
-    # Events: the group-view event table plus the sidebar event lines (clock times placed per recording).
     events = {str(r["name"]): list((ss.get("grp_events") or {}).get(str(r["name"]), [])) for r in results}
     for r in results:
         cs_ = gt.clock_start_of(r["df"], r.get("settings"))
@@ -2990,9 +2761,6 @@ else:
         _v = filter_visual_window(_df, start_sec, end_sec) if use_window else _df
         return apply_visual_exclusions(_v, roi_name, visual_exclusions, mode=exclusion_mode_code)
 
-    # The AI panel sits here on the page but is filled at the END of the run, after every view has
-    # updated its events, groups and signal-check settings; filled here it saw the previous run's state
-    # (e.g. "no events marked" right after an event was added).
     _ai_slot = st.container()
 
     if display_mode == "Side-by-side graphs":
@@ -3031,19 +2799,17 @@ else:
         _t_full = pd.to_numeric(full_df["time_sec"], errors="coerce")
         _dur = float(_t_full.max() - _t_full.min())
 
-        # ---- optional: normalise to a baseline period chosen on the graph ----------------
         _bkey = f"bl{idx}_{safe_name(result['name'])}"
         _base_df = apply_visual_exclusions(full_df, roi_name, visual_exclusions, mode=exclusion_mode_code)
         _view_key = f"view_{idx}_{safe_name(result['name'])}"
         if not focus_mode:
-            # One view at a time (st.tabs would build and send every graph on every rerun).
             view = st.radio(
-                "View", ["Overview", "Baseline explorer", "Lights on/off", "Raw channels", "Main dFF",
+                "View", ["Overview", "Custom baseline", "Lights on/off", "Raw channels", "Main dFF",
                          "Z-score sliding mean", "Z-score range analysis", "Data preview", "Settings", "Methods & math"],
                 horizontal=True, key=_view_key,
                 label_visibility="collapsed",
             )
-        if st.session_state.get(_view_key) == "Baseline explorer":
+        if st.session_state.get(_view_key) == "Custom baseline":
             bl_cfg = baseline_view.controls(_bkey, _base_df, roi_name, rec_clock)
         else:
             bl_cfg = baseline_view.current_cfg(_bkey, _base_df, rec_clock)
@@ -3064,11 +2830,11 @@ else:
                     rec_limits["z_dFF"] = finite_limits(view_df[f"{roi_name}_z_dFF"])
                 if not str(manual_dff).strip() and f"{roi_name}_dFF_percent" in view_df:
                     rec_limits["dFF"] = finite_limits(view_df[f"{roi_name}_dFF_percent"])
-                if st.session_state.get(_view_key) != "Baseline explorer":
+                if st.session_state.get(_view_key) != "Custom baseline":
                     a_, b_ = bl_cfg["base"]
                     st.caption(f"z and dF/F below are normalised to **your baseline** "
                                f"({gt.fmt_hms(a_, 0)} → {gt.fmt_hms(b_, 0)}, blue band). Change or undo it in "
-                               "**Baseline explorer**.")
+                               "**Custom baseline**.")
 
         def show(fig, kind):
             if bl_cfg.get("on"):
@@ -3079,6 +2845,10 @@ else:
                 peaks=kind in ("Main dFF", "Z-score sliding mean", "Z-score range analysis"),
                 peak_default_on=False,
             )
+            _help = {"Overview": "overview", "Raw channels": "raw_channels", "Main dFF": "main_dff",
+                     "Z-score sliding mean": "z_sliding", "Z-score range analysis": "z_range"}.get(kind)
+            if _help:
+                graph_help.show(_help)
 
         def render_chart(kind):
             events_for_this_graph = filter_events_for_context(
@@ -3205,28 +2975,12 @@ else:
                 )
             continue
 
-        # One view at a time. st.tabs built and sent ALL five graphs (every
-        # point of every trace) on every rerun, even though only one is ever
-        # visible; with a day-long recording that was ~80 MB per rerun and
-        # the main reason the hosted app ran out of memory.
-        if view == "Baseline explorer":
-            baseline_view.explorer(_base_df, roi_name, bl_cfg, _bkey, rec_clock, height=int(430 * height_mult))
+        if view == "Custom baseline":
+            baseline_view.explorer(_base_df, roi_name, bl_cfg, _bkey, rec_clock, height=int(460 * height_mult))
+            graph_help.show("custom_baseline")
             if bl_cfg.get("base") is not None:
                 st.markdown("##### Response against your baseline")
                 baseline_view.response_panel(_base_df, roi_name, bl_cfg, _bkey, rec_clock)
-            th.explain("How to use the baseline explorer",
-                       "1. **Drag** across the graph over the stretch that should be the baseline (e.g. the quiet "
-                       "minutes before an event, or the dip just before a peak). It turns blue.\n\n"
-                       "2. **Normalisation** switches what you see: *Whole recording* (as computed), *My baseline* "
-                       "(z against your stretch: 0 = its mean, 1 = its SD; dF/F as % change from it) or *Compare "
-                       "both* (stacked). Flip back and forth: the baseline stays chosen, and every other graph of "
-                       "this recording follows the same choice.\n\n"
-                       "3. To measure a peak against that baseline, switch *Dragging on the graph sets* to "
-                       "*Response window* and drag over the peak (amber). The numbers below update: % change, z, "
-                       "time to peak, τ (63 %) and return to baseline.\n\n"
-                       "A peak looks smaller on the whole-recording z-score because the peak itself and everything "
-                       "else in the recording enter the mean and SD; against a quiet baseline it is measured only "
-                       "against the noise of that baseline.")
         elif view == "Lights on/off":
             baseline_view.lights_panel(_base_df, roi_name, _bkey, rec_clock, height=int(460 * height_mult))
         elif view == "Data preview":
@@ -3245,11 +2999,6 @@ else:
         else:
             render_chart(view)
 
-    # =========================================================================
-    # LICKOMETER SECTION
-    # Rendered only when enabled in the sidebar, so the photometry workflow is
-    # unchanged for anyone not recording licks.
-    # =========================================================================
     if st.session_state.get("lick_enabled"):
         st.divider()
         st.markdown("## Lickometer")
@@ -3261,7 +3010,6 @@ else:
         lick_times_by_rec = {}
         lick_provenance = {}
 
-        # ---- resolve lick times for each recording --------------------------
         if lick_source == "Upload lick CSV" and lick_file is not None and _lk_ok:
             try:
                 load = lk.load_licks_csv(
@@ -3280,9 +3028,6 @@ else:
                         for n_ in load.notes:
                             st.write("- " + n_)
 
-                # Let the reader be overruled. Auto-detection is right on every
-                # file tested here, but it is inference, and the person who
-                # recorded the data knows things the file does not say.
                 with st.expander("Override the automatic reading"):
                     raw_df = pd.read_csv(lick_file) if not hasattr(lick_file, "seek") \
                         else (lick_file.seek(0), pd.read_csv(lick_file))[1]
@@ -3303,8 +3048,6 @@ else:
                         st.caption(f"Re-read: {load.n_licks:,} licks, "
                                    f"{load.duration_sec/3600:.2f} h")
 
-                # A multi-bottle file needs one bottle chosen for peri-event
-                # alignment against the photometry, which is single-channel.
                 names = list(load.sources)
                 if len(names) > 1:
                     picked = st.multiselect(
@@ -3319,7 +3062,6 @@ else:
                     [load.sources[n_] for n_ in picked])) if picked
                     else np.array([], dtype=float))
 
-                # Standalone view: licks are worth seeing even with no photometry.
                 gt.chart_block(
                     lk.plot_licks(
                         {n_: load.sources[n_] for n_ in picked},
@@ -3328,7 +3070,6 @@ else:
                         title="Licks over the whole recording",
                     ),
                     key="lick_csv_overview", max_points=MAX_POINTS, config=PLOTLY_CONFIG,
-                    # plot_licks draws hours when the file spans more than 2 h
                     x_unit_sec=3600.0 if load.duration_sec / 3600.0 > 2 else 1.0,
                 )
 
@@ -3338,12 +3079,6 @@ else:
                         f"Lick times shifted by -{seconds_to_hms(crop_offset_applied)} "
                         "to match the cropped photometry timeline."
                     )
-                # Put the licks on each recording's clock. A lick file with clock
-                # timestamps is read as seconds from its OWN first timestamp, and
-                # used to be laid straight over the photometry, which is only
-                # right if both started at the same instant. When the photometry
-                # also knows its start time (PC-timestamped .ppd, or the header
-                # date_time), the difference between the two starts is added.
                 for r in results:
                     shift = _clock_offset_sec(load.start_clock, r.get("settings", {}))
                     t_r = times
@@ -3380,17 +3115,11 @@ else:
                 times = None
                 provenance = ""
 
-                # 1. Best: exact rising-edge times captured at the acquisition
-                #    rate before the photometry was downsampled.
                 ev = (r.get("digital_events") or {}).get(lick_digital_channel)
                 if ev is not None and len(ev):
                     times = np.asarray(ev, dtype=float)
                     provenance = "full-rate digital timestamps"
 
-                # 2. Fallback: reconstruct from per-bin pulse counts. A 1 Hz
-                #    export cannot place licks within a bin, so they are spread
-                #    evenly across it. Counts and bout structure are preserved;
-                #    individual inter-lick intervals are approximate.
                 elif f"{lick_digital_channel}_pulse_count" in d.columns:
                     t_arr = d["time_sec"].to_numpy(dtype=float)
                     counts = pd.to_numeric(
@@ -3404,7 +3133,6 @@ else:
                     times = np.concatenate(rebuilt) if rebuilt else np.array([])
                     provenance = "reconstructed from per-bin pulse counts (approximate timing)"
 
-                # 3. Last resort: rising edges of a binary column.
                 elif lick_digital_channel in d.columns:
                     t_arr = d["time_sec"].to_numpy(dtype=float)
                     dig = pd.to_numeric(d[lick_digital_channel], errors="coerce").fillna(0).to_numpy()
@@ -3431,7 +3159,6 @@ else:
                     kind="warn",
                 )
 
-        # ---- render per recording -------------------------------------------
         for r in results:
             times = np.asarray(lick_times_by_rec.get(r["name"], []), dtype=float)
             d = r["df"]
@@ -3470,7 +3197,6 @@ else:
 
             ltabs = st.tabs(["Licking over time", "Peri-bout photometry", "Bout table"])
 
-            # -------- licking over time, aligned under dF/F -------------------
             with ltabs[0]:
                 grid = d["time_sec"].to_numpy(dtype=float)
                 rate = lk.lick_rate_trace(times, grid, window_sec=lick_cfg["rate_window_sec"])
@@ -3496,8 +3222,6 @@ else:
                     line=dict(width=1.2, color=th.TRACE_COLORS["lick_rate"]),
                     fill="tozeroy", fillcolor="rgba(8,145,178,0.15)",
                 ), row=2, col=1)
-                # A raster of 100k+ ticks is unreadable and slow; draw at most
-                # 40k (the rate trace above uses every lick).
                 _shown = times[::int(np.ceil(times.size / 40000))] if times.size > 40000 else times
                 fig.add_trace(go.Scatter(
                     x=_shown, y=np.ones_like(_shown), mode="markers", name="Licks",
@@ -3505,9 +3229,6 @@ else:
                                 color=th.TRACE_COLORS["lick"]),
                 ), row=3, col=1)
 
-                # All bouts as ONE filled trace of NaN-separated rectangles.
-                # One add_vrect per bout (1,000+ in a day) took minutes to
-                # build and left the browser crawling.
                 if len(bouts) and dff_col in d.columns:
                     _yy = pd.to_numeric(d[dff_col], errors="coerce").to_numpy(float)
                     _lo, _hi = (np.nanmin(_yy), np.nanmax(_yy)) if np.isfinite(_yy).any() else (0.0, 1.0)
@@ -3530,7 +3251,6 @@ else:
                                config=PLOTLY_CONFIG, peaks=True)
                 st.caption("Shaded bands mark detected licking bouts.")
 
-            # -------- peri-bout photometry ------------------------------------
             with ltabs[1]:
                 dff_col = f"{roi_name}_dFF" if f"{roi_name}_dFF" in d.columns else None
                 if dff_col is None or bouts.empty:
@@ -3613,7 +3333,6 @@ else:
                             mime="text/csv",
                         )
 
-            # -------- bout table ----------------------------------------------
             with ltabs[2]:
                 show = bouts.copy()
                 for c in ("onset_sec", "offset_sec"):
@@ -3645,5 +3364,4 @@ else:
         _ai_chat_panel(results, display_mode)
 
 
-# Credit line, shown on every page and view.
 th.footer()

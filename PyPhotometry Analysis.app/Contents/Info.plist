@@ -7,11 +7,11 @@
     <key>CFBundleDisplayName</key>
     <string>PyPhotometry Analysis</string>
     <key>CFBundleIdentifier</key>
-    <string>org.sweeneylab.pyphotometryanalysis</string>
+    <string>org.pyphotometry.analysis</string>
     <key>CFBundleVersion</key>
-    <string>14</string>
+    <string>15</string>
     <key>CFBundleShortVersionString</key>
-    <string>14</string>
+    <string>15</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleExecutable</key>

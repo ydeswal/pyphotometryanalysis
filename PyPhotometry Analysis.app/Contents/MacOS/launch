@@ -1,7 +1,4 @@
 #!/bin/bash
-# PyPhotometry Analysis.app: opens a Terminal window that runs run_local.command from the folder this app is
-# in. The Terminal window shows the first-time installation and must stay open while the app is used; the app
-# itself opens in your web browser at http://localhost:8501.
 APP_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 FOLDER="$(dirname "$APP_DIR")"
 if [ ! -f "$FOLDER/run_local.command" ]; then
@@ -9,7 +6,6 @@ if [ ! -f "$FOLDER/run_local.command" ]; then
   exit 1
 fi
 chmod +x "$FOLDER/run_local.command" 2>/dev/null
-# If the app is already running, just open the browser.
 if curl -s -o /dev/null --max-time 1 http://localhost:8501; then
   open "http://localhost:8501"
   exit 0

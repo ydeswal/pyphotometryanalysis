@@ -2,9 +2,14 @@ __pycache__/
 *.pyc
 .DS_Store
 .venv/
-# data and outputs: never commit recordings or archives
+.streamlit/secrets.toml
 *.ppd
-*.tar.gz
+*.pl2
+*.csv
+*.xlsx
 *.zip
-jones_style_matched_scales_output/
-app.py.backup_*
+*.tar.gz
+*.log
+*.txt
+!requirements.txt
+*_output/
