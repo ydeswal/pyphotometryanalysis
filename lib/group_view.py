@@ -721,19 +721,26 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
                "response with each animal as one data point.\n\n" + REFERENCES)
 
     rows = []
+    saved = ss.get("grp_assign") or {}
     for i, r in enumerate(results):
         sid = (r.get("settings") or {}).get("subject_ID", "")
         guess = fed3.guess_animal(r["name"], animals, sid) if animals else None
         short = str(r["name"]).split("_")[0].split("-")[0] or str(r["name"])
-        rows.append({"include": True, "recording": str(r["name"]),
-                     "animal": guess or fed3.animal_from_name(r["name"]) or short, "group": "All"})
+        row = {"include": True, "recording": str(r["name"]),
+               "animal": guess or fed3.animal_from_name(r["name"]) or short, "group": "All"}
+        prev = saved.get(str(r["name"])) or {}
+        for k in ("include", "animal", "group"):
+            if k in prev and prev[k] is not None:
+                row[k] = bool(prev[k]) if k == "include" else str(prev[k])
+        rows.append(row)
     base_df = pd.DataFrame(rows)
     with st.expander("Recordings, animals and groups", expanded=len(results) <= 8):
         st.caption("Untick a recording to leave it out. Give recordings a **group** label to compare conditions "
                    "or days (e.g. Day 1 / Day 7, or Control / Drug). The same animal in two groups is compared "
                    "as a paired design.")
         opts = sorted(set(animals) | set(base_df["animal"]))
-        ed = st.data_editor(base_df, key="grp_editor", hide_index=True, width="stretch",
+        ed = st.data_editor(base_df, key=f"grp_editor_{ss.get('grp_editor_ver', 0)}", hide_index=True,
+                            width="stretch",
                             disabled=["recording"],
                             column_config={
                                 "include": st.column_config.CheckboxColumn("Use", width="small"),
@@ -741,6 +748,8 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
                                 "animal": st.column_config.SelectboxColumn("Animal (FED ID)", options=opts),
                                 "group": st.column_config.TextColumn("Group"),
                             })
+    ss["grp_assign"] = {str(r["recording"]): {"include": bool(r["include"]), "animal": str(r["animal"]),
+                                              "group": str(r["group"])} for _, r in ed.iterrows()}
     ed = ed[ed["include"]]
     if ed.empty:
         st.warning("No recording selected.")

@@ -31,6 +31,13 @@ Files are sorted and the analysis starts by itself. Every graph has a **How to r
 explains the colours, and a **Sliding mean** switch with its own window; the default for all graphs is in the
 sidebar under *Graph display*. The maths is under **Methods & math** in the app.
 
+## Save and reopen an analysis
+
+Open **💾 Save or open an analysis** at the top of the sidebar and click **Save to Desktop**. This writes one
+`.pyphot` file with the recordings, results, groups, baselines, events and graph settings. Double-click it on a Mac,
+or pick it under *Saved analyses on this computer*, and everything comes back without uploading or re-running. On
+the website, use **Download the analysis file** and open it with the upload box in the same panel.
+
 ## Optional: Ask AI panel
 
 Put your own key in a file called `secrets.toml` (Mac: in `~/Library/Application Support/PyPhotometry Analysis`;

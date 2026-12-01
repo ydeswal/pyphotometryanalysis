@@ -6,13 +6,21 @@ import sys
 import zipfile
 
 LIB = Path(__file__).resolve().parent / "lib"
-if str(LIB) not in sys.path:
-    sys.path.insert(0, str(LIB))
+if str(LIB) in sys.path:
+    sys.path.remove(str(LIB))
+sys.path.insert(0, str(LIB))
+_PP_MODULES = ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
+               "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view",
+               "graph_help", "recording_tools", "ai_chat", "ana", "session_io")
+for _n in _PP_MODULES:
+    _m = sys.modules.get(_n)
+    _f = getattr(_m, "__file__", None) if _m is not None else None
+    if _m is not None and (not _f or Path(_f).resolve().parent != LIB):
+        del sys.modules[_n]
 
-_PP_PRELOADED = {n for n in ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret",
-                             "signal_check", "plexon", "intake", "baseline", "fed_view", "group_analysis",
-                             "longitudinal", "group_view", "baseline_view", "graph_help", "recording_tools", "ai_chat")
-                 if n in sys.modules}
+_PP_PRELOADED = {n for n in _PP_MODULES if n in sys.modules}
+import session_io
+session_io.install()
 import io
 import json
 
@@ -73,7 +81,7 @@ def _reload_changed_modules():
     import os
     order = ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
              "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view", "graph_help",
-             "recording_tools", "ai_chat")
+             "recording_tools", "ai_chat", "session_io")
     stamps = sys.__dict__.setdefault("_pp_module_mtimes", {})
     changed = False
     for name in order:
@@ -96,6 +104,7 @@ def _reload_changed_modules():
 
 
 _reload_changed_modules()
+session_io.install()
 
 
 st.set_page_config(
@@ -1771,7 +1780,88 @@ recording_target_options = ["All recordings"] + [
     for i, r in enumerate(st.session_state.get("results", []))
 ]
 
+def _open_analysis(source, label):
+    try:
+        with st.spinner(f"Opening {label}..."):
+            loaded = session_io.load(source)
+            session_io.apply(st.session_state, loaded)
+        st.session_state["_pp_open_msg"] = (f"Opened **{loaded['name'] or label}** (saved {loaded['saved_at']}): "
+                                            f"{len(loaded['results']) + len(loaded['derived'])} recording(s).")
+    except Exception as e:
+        st.session_state["_pp_open_msg"] = f":red[Could not open {label}: {e}]"
+    st.rerun()
+
+
+_qp_open = st.query_params.get("open")
+if _qp_open:
+    st.query_params.clear()
+    _qp_path = Path(str(_qp_open))
+    if _qp_path.suffix.lower() == session_io.EXT and _qp_path.is_file():
+        _open_analysis(str(_qp_path), _qp_path.name)
+
+
+def _save_open_panel():
+    res_now = st.session_state.get("results", [])
+    with st.expander("💾 Save or open an analysis", expanded=bool(st.session_state.get("_pp_open_msg"))):
+        msg = st.session_state.pop("_pp_open_msg", None)
+        if msg:
+            st.markdown(msg)
+        if res_now:
+            first = str(res_now[0].get("name", "analysis")).split("-20")[0]
+            nm = st.text_input("Name", f"{first} {pd.Timestamp.now():%Y-%m-%d}", key="pp_save_name")
+            inc = st.checkbox("Include the original files", value=True, key="pp_save_inputs",
+                              help="Lets you re-run the analysis later with other settings. Makes the file bigger.")
+            staged_now = {k: v for k, v in st.session_state.get("staged", {}).items() if Path(v).exists()}
+            fed_now = {k: v for k, v in st.session_state.get("fed_staged", {}).items() if Path(v).exists()}
+
+            def _write(target):
+                session_io.save(target, name=nm, results=res_now,
+                                derived=st.session_state.get("derived_results", []),
+                                state=session_io.snapshot_state(st.session_state), inputs=staged_now,
+                                fed_files=fed_now, include_inputs=inc, app_version="16")
+
+            desk = session_io.desktop()
+            if desk is not None:
+                if st.button("Save to Desktop", type="primary", width="stretch", key="pp_save_desk"):
+                    try:
+                        with st.spinner("Saving..."):
+                            out = session_io.unique_path(desk, nm)
+                            _write(out)
+                        st.success(f"Saved **{out.name}** on your Desktop ({out.stat().st_size / 1e6:.1f} MB). "
+                                   "Double-click it, or open it here, to come back to this analysis.")
+                    except Exception as e:
+                        st.error(f"Could not save: {e}")
+
+            def _bytes():
+                buf = io.BytesIO()
+                _write(buf)
+                return buf.getvalue()
+
+            gt.download_button("Download the analysis file", data=_bytes,
+                               file_name=f"{session_io.safe_filename(nm)}{session_io.EXT}",
+                               mime="application/zip", width="stretch", key="pp_save_dl")
+            st.caption("Saves the recordings, results, groups, baselines, events and graph settings in one "
+                       f"`{session_io.EXT}` file.")
+        else:
+            st.caption("Run an analysis to save it here.")
+        st.divider()
+        found = session_io.find_saved()
+        if found:
+            labels = [f"{p.stem}  ·  {p.parent.name}  ·  {pd.Timestamp(p.stat().st_mtime, unit='s'):%d %b %H:%M}"
+                      for p in found]
+            pick = st.selectbox("Saved analyses on this computer", range(len(found)), format_func=lambda i: labels[i],
+                                key="pp_open_pick")
+            if st.button("Open this analysis", width="stretch", key="pp_open_btn"):
+                _open_analysis(str(found[pick]), found[pick].name)
+        up = st.file_uploader(f"Or open a {session_io.EXT} file", type=[session_io.EXT.strip(".")],
+                              key=f"pp_open_up_{st.session_state.get('pp_open_gen', 0)}")
+        if up is not None:
+            st.session_state["pp_open_gen"] = st.session_state.get("pp_open_gen", 0) + 1
+            _open_analysis(up, up.name)
+
+
 with st.sidebar:
+    _save_open_panel()
     with st.expander("Inputs", expanded=True):
         st.session_state.setdefault("upload_gen", 0)
         st.session_state.setdefault("staged", {})

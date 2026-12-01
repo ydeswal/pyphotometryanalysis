@@ -12,6 +12,7 @@ export UV_PYTHON_PREFERENCE="only-managed"
 export UV_NO_CONFIG=1
 UV="$HOME_DIR/bin/uv"
 UPDATED=0
+BUNDLE_VERSION=2
 
 say() { printf '\n\033[1;34m==>\033[0m %s\n' "$*"; }
 
@@ -120,38 +121,69 @@ write_start() {
 #!/bin/bash
 main() {
   H="$HOME/Library/Application Support/PyPhotometry Analysis"
-  PORT=8501
+  PY="$H/venv/bin/python"
   printf '\033]0;PyPhotometry Analysis\007'
   clear
   printf '\033[1mPyPhotometry Analysis\033[0m\n\n'
-  if curl -fs --max-time 2 "http://localhost:$PORT/_stcore/health" >/dev/null 2>&1; then
-    echo "The app is already running; opening it in your browser."
-    open "http://localhost:$PORT"
-    sleep 2
-    exit 0
+  QUERY=""
+  if [ -f "$H/open_request" ]; then
+    REQ="$(cat "$H/open_request")"
+    rm -f "$H/open_request"
+    if [ -f "$REQ" ] && [ -x "$PY" ]; then
+      echo "Opening $(basename "$REQ")"
+      QUERY="?open=$("$PY" -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$REQ")"
+    fi
+  fi
+  if [ -f "$H/server.pid" ]; then
+    read -r OLD_PID OLD_PORT < "$H/server.pid"
+    if [ -n "$OLD_PID" ] && ps -p "$OLD_PID" -o command= 2>/dev/null | grep -q "PyPhotometry Analysis/venv"; then
+      echo "The app is already running; opening it in your browser."
+      open "http://localhost:$OLD_PORT/$QUERY"
+      sleep 2
+      exit 0
+    fi
+    rm -f "$H/server.pid"
   fi
   echo "Checking for updates..."
   bash "$H/app/create_mac_app.command" --update
-  if [ ! -x "$H/venv/bin/python" ]; then
+  if [ ! -x "$PY" ]; then
     echo "The app is not installed properly. Run the installer again (see README)."
     read -r -p "Press Enter to close this window." _
     exit 1
   fi
+  PORT="$("$PY" - <<'PYEOF'
+import socket
+for port in [8517] + list(range(8518, 8600)):
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", port))
+        print(port)
+        break
+    except OSError:
+        continue
+    finally:
+        s.close()
+PYEOF
+)"
+  [ -n "$PORT" ] || PORT=8517
   echo ""
   echo "Starting the app. It opens in your browser at http://localhost:$PORT"
   echo "Keep this window open while you use the app. Close it to stop the app."
   echo ""
   cd "$H/app" || exit 1
-  "$H/venv/bin/python" -m streamlit run app.py --server.port "$PORT" --server.address localhost \
+  "$PY" -m streamlit run app.py --server.port "$PORT" --server.address localhost \
     --server.headless true --browser.gatherUsageStats false --server.maxUploadSize 4096 --logger.level error &
   SP=$!
+  echo "$SP $PORT" > "$H/server.pid"
+  trap 'kill "$SP" 2>/dev/null; rm -f "$H/server.pid"' EXIT HUP INT TERM
   for _ in $(seq 1 120); do
     curl -fs --max-time 1 "http://localhost:$PORT/_stcore/health" >/dev/null 2>&1 && break
     kill -0 "$SP" 2>/dev/null || break
     sleep 1
   done
-  open "http://localhost:$PORT"
+  open "http://localhost:$PORT/$QUERY"
   wait "$SP"
+  rm -f "$H/server.pid"
   echo ""
   echo "The app stopped."
   read -r -p "Press Enter to close this window." _
@@ -159,9 +191,28 @@ main() {
 main "$@"; exit
 START
   chmod +x "$HOME_DIR/start.command"
+  cat > "$HOME_DIR/open.sh" <<'OPEN'
+#!/bin/bash
+H="$HOME/Library/Application Support/PyPhotometry Analysis"
+REQ="$1"
+if [ -f "$H/server.pid" ]; then
+  read -r PID PORT < "$H/server.pid"
+  if [ -n "$PID" ] && ps -p "$PID" -o command= 2>/dev/null | grep -q "PyPhotometry Analysis/venv"; then
+    Q=""
+    if [ -n "$REQ" ] && [ -f "$REQ" ]; then
+      Q="?open=$("$H/venv/bin/python" -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$REQ")"
+    fi
+    open "http://localhost:$PORT/$Q"
+    exit 0
+  fi
+fi
+[ -n "$REQ" ] && printf '%s' "$REQ" > "$H/open_request"
+open -a Terminal "$H/start.command"
+OPEN
+  chmod +x "$HOME_DIR/open.sh"
 }
 
-build_app() {
+build_shell_app() {
   local dest="$1" c
   c="$dest/Contents"
   rm -rf "$dest"
@@ -175,8 +226,7 @@ build_app() {
   <key>CFBundleName</key><string>$APPNAME</string>
   <key>CFBundleDisplayName</key><string>$APPNAME</string>
   <key>CFBundleIdentifier</key><string>org.pyphotometry.analysis</string>
-  <key>CFBundleVersion</key><string>15</string>
-  <key>CFBundleShortVersionString</key><string>15</string>
+  <key>CFBundleVersion</key><string>$BUNDLE_VERSION</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>launch</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -187,10 +237,94 @@ build_app() {
 PLIST
   cat > "$c/MacOS/launch" <<'LAUNCH'
 #!/bin/bash
-open -a Terminal "$HOME/Library/Application Support/PyPhotometry Analysis/start.command"
+exec /bin/bash "$HOME/Library/Application Support/PyPhotometry Analysis/open.sh"
 LAUNCH
   chmod +x "$c/MacOS/launch"
   touch "$dest"
+}
+
+build_applet() {
+  local dest="$1" c p src
+  c="$dest/Contents"
+  p="$c/Info.plist"
+  src="$(mktemp -d)/launcher.applescript"
+  cat > "$src" <<'OSA'
+on run
+	my launchWith("")
+end run
+
+on open theItems
+	set p to ""
+	repeat with i from 1 to count of theItems
+		set fp to POSIX path of (item i of theItems)
+		if fp ends with ".pyphot" then
+			set p to fp
+			exit repeat
+		end if
+	end repeat
+	my launchWith(p)
+end open
+
+on launchWith(p)
+	set supportDir to (POSIX path of (path to home folder)) & "Library/Application Support/PyPhotometry Analysis/"
+	do shell script "/bin/bash " & quoted form of (supportDir & "open.sh") & " " & quoted form of p
+end launchWith
+OSA
+  rm -rf "$dest"
+  osacompile -o "$dest" "$src" >/dev/null 2>&1 || return 1
+  [ -f "$p" ] || return 1
+  cp "$HOME_DIR/app/assets/AppIcon.icns" "$c/Resources/applet.icns"
+  rm -f "$c/Resources/Assets.car"
+  plutil -remove CFBundleIconName "$p" >/dev/null 2>&1
+  plutil -replace CFBundleIconFile -string "applet" "$p"
+  plutil -replace CFBundleIdentifier -string "org.pyphotometry.analysis" "$p"
+  plutil -replace CFBundleName -string "$APPNAME" "$p"
+  plutil -replace CFBundleVersion -string "$BUNDLE_VERSION" "$p"
+  plutil -replace CFBundleDocumentTypes -xml '<array><dict>
+    <key>CFBundleTypeName</key><string>PyPhotometry analysis</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>CFBundleTypeIconFile</key><string>applet</string>
+    <key>CFBundleTypeExtensions</key><array><string>pyphot</string></array>
+    <key>LSItemContentTypes</key><array><string>org.pyphotometry.analysis.session</string></array>
+  </dict></array>' "$p" || return 1
+  plutil -replace UTExportedTypeDeclarations -xml '<array><dict>
+    <key>UTTypeIdentifier</key><string>org.pyphotometry.analysis.session</string>
+    <key>UTTypeDescription</key><string>PyPhotometry analysis</string>
+    <key>UTTypeIconFile</key><string>applet</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    <key>UTTypeTagSpecification</key><dict>
+      <key>public.filename-extension</key><array><string>pyphot</string></array>
+    </dict>
+  </dict></array>' "$p" || return 1
+  codesign --force --deep --sign - "$dest" >/dev/null 2>&1
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+    -f "$dest" >/dev/null 2>&1
+  touch "$dest"
+}
+
+build_app() {
+  local dest="$1"
+  if command -v osacompile >/dev/null 2>&1 && build_applet "$dest"; then
+    :
+  else
+    build_shell_app "$dest" || return 1
+  fi
+  echo "$dest" > "$HOME_DIR/app_location"
+  echo "$BUNDLE_VERSION" > "$HOME_DIR/bundle_version"
+}
+
+refresh_app() {
+  [ "$(cat "$HOME_DIR/bundle_version" 2>/dev/null)" = "$BUNDLE_VERSION" ] && return 0
+  local dest
+  dest="$(cat "$HOME_DIR/app_location" 2>/dev/null)"
+  if [ -z "$dest" ] || [ ! -d "$dest" ]; then
+    for d in "$HOME/Desktop/$APPNAME.app" "$HOME/Applications/$APPNAME.app"; do
+      [ -d "$d" ] && dest="$d" && break
+    done
+  fi
+  [ -n "$dest" ] || return 0
+  build_app "$dest" >/dev/null 2>&1 && echo "Updated the app icon on your Desktop."
 }
 
 install() {
@@ -214,7 +348,7 @@ install() {
   local answer
   answer="$(osascript -e "button returned of (display dialog \"$APPNAME is installed.
 
-Double-click its icon on your Desktop to start it. It checks for updates every time it opens.\" buttons {\"Done\", \"Open now\"} default button \"Open now\" with title \"$APPNAME\" with icon note)" 2>/dev/null)"
+Double-click its icon on your Desktop to start it. It checks for updates every time it opens. Saved analyses (.pyphot files) open in it with a double-click.\" buttons {\"Done\", \"Open now\"} default button \"Open now\" with title \"$APPNAME\" with icon note)" 2>/dev/null)"
   [ "$answer" = "Open now" ] && open "$dest"
 }
 
@@ -234,6 +368,7 @@ case "$MODE" in
     copy_secrets
     ensure_env
     write_start
+    refresh_app
     ;;
   *)
     install
