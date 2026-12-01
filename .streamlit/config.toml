@@ -11,3 +11,6 @@ maxUploadSize = 1024
 
 [browser]
 gatherUsageStats = false
+
+[global]
+disableWidgetStateDuplicationWarning = true
