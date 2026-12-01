@@ -220,6 +220,40 @@ def time_ticks(xmin, xmax, clock_start=None, target=8):
     return vals, labels
 
 
+TIME_LABEL_OPTIONS = ["Clock + recording time", "Clock time", "Recording time"]
+TIME_LABELS = TIME_LABEL_OPTIONS[0]     # set from the sidebar (Graph display) on every run
+LIGHTS_OFF_H, LIGHTS_ON_H = 10.0, 22.0  # default: lights off 10 AM - 10 PM (sidebar can change it)
+
+
+def axis_ticks(xmin, xmax, clock_start=None, mode=None, rec_offset=0.0, target=8):
+    """
+    Tick positions (seconds) and labels for a time axis, following the sidebar choice
+    "Time labels": clock time on top and the time into the recording below it, or only one.
+    rec_offset is added to the recording-time label (e.g. when x = 0 is not the recording start).
+    Without a clock start (e.g. Plexon files) only recording time can be shown.
+    """
+    mode = mode or TIME_LABELS
+    if clock_start is None or mode == "Recording time":
+        vals, labels = time_ticks(xmin, xmax, None, target)
+        if vals is not None and rec_offset:
+            labels = [fmt_hms(v + rec_offset, 0) for v in vals]
+        return vals, labels
+    vals, labels = time_ticks(xmin, xmax, clock_start, target)
+    if vals is not None and mode.startswith("Clock +"):
+        labels = [f"{lab}<br><span style='color:#64748b'>{fmt_hms(v + rec_offset, 0)}</span>"
+                  for lab, v in zip(labels, vals)]
+    return vals, labels
+
+
+def axis_title_for(clock_start, mode=None, rec_name="time into recording"):
+    mode = mode or TIME_LABELS
+    if clock_start is None or mode == "Recording time":
+        return f"{rec_name[0].upper() + rec_name[1:]} (h:m:s)"
+    if mode.startswith("Clock +"):
+        return f"Clock time  ·  <span style='color:#64748b'>{rec_name} (h:m:s)</span>"
+    return "Clock time"
+
+
 # =============================================================================
 # DECIMATION
 # =============================================================================
@@ -669,7 +703,7 @@ def download_button(label, data, *args, **kwargs):
 @st.fragment
 def chart_block(fig, key, *, max_points=12_000, clock_start=None, x_unit_sec=1.0,
                 peaks=False, peak_default_on=False, config=None, ruler=True, compact=False,
-                event_counts=None, time_hover=None, pick_key=None, pick_label="📍 Set baseline end",
+                event_counts=None, time_hover=None, pick_key=None, pick_label="🎯 Select by dragging",
                 pick_default=False):
     """
     Show one Plotly figure with an optional peaks panel and two-click time
@@ -679,9 +713,8 @@ def chart_block(fig, key, *, max_points=12_000, clock_start=None, x_unit_sec=1.0
     "clock+recording" / "clock" to put those times at the top of the hover
     box (x must be seconds). Runs as a fragment: clicking the graph or changing these controls
     reruns only this block, not the whole app.
-    pick_key: when given, a "Set baseline end" switch is added; with it on, a click on the
-    graph stores that time (seconds) in st.session_state[pick_key] and reruns the whole app,
-    so every graph can be re-normalised to the baseline that ends there.
+    pick_key: when given, a "Select by dragging" switch is added; with it on, dragging across the
+    graph stores the (start, end) seconds in st.session_state[pick_key] and reruns the whole app.
     """
     fig = go.Figure(fig)                 # never mutate the caller's figure
     st.session_state.setdefault(f"{key}_pts", [])
@@ -693,9 +726,8 @@ def chart_block(fig, key, *, max_points=12_000, clock_start=None, x_unit_sec=1.0
     elif pick_key and pick_default and st.session_state.get(pick_key) is None:
         st.session_state[f"{key}_pick"] = True      # nothing chosen yet: ready for the click
     pick_on = bar[2].toggle(pick_label, key=f"{key}_pick",
-                            help="Then click the graph at the moment the baseline should END (e.g. just "
-                                 "before an event). The baseline is the period of the chosen length before "
-                                 "it, and every graph is normalised to it.") if pick_key else False
+                            help="Then drag across the graph over the stretch to use (the baseline, or the "
+                                 "response window, as chosen above the graph).") if pick_key else False
     ruler_on = bar[0].toggle("📏 Ruler", key=f"{key}_ruler",
                              help="Click two points on the graph to measure the time between them.",
                              disabled=pick_on) \
@@ -745,29 +777,23 @@ def chart_block(fig, key, *, max_points=12_000, clock_start=None, x_unit_sec=1.0
         add_time_hover(fig, clock_start, show_recording="recording" in str(time_hover))
     cfg = dict(config or _CONFIG)
     if pick_on:
-        st.caption("Click the graph where the baseline should end.")
-        for k in _line_traces(fig, min_points=2):
-            fig.data[k].update(mode="lines+markers", marker=dict(size=6, opacity=0),
-                               selected=dict(marker=dict(opacity=0)),
-                               unselected=dict(marker=dict(opacity=0)))
-        fig.update_layout(clickmode="event+select", dragmode="pan")
+        st.caption("Drag across the graph over the stretch you want to use.")
+        fig.update_layout(dragmode="select", selectdirection="h")
         ev = st.plotly_chart(fig, width="stretch", config=cfg, key=f"{key}_pickchart",
-                             on_select="rerun", selection_mode="points")
-        sel = getattr(getattr(ev, "selection", None), "points", None) or \
-            (ev.get("selection", {}).get("points", []) if isinstance(ev, dict) else [])
-        if sel:
-            p0 = sel[0]
-            fp = (p0.get("curve_number"), p0.get("point_index"), p0.get("x"))
-            if fp != st.session_state.get(f"{key}_picklast"):
+                             on_select="rerun", selection_mode=("box",))
+        try:
+            sel = ev.selection if hasattr(ev, "selection") else ev.get("selection", {})
+            boxes = sel.get("box", []) if isinstance(sel, dict) else getattr(sel, "box", [])
+            box = boxes[0].get("x") if boxes else None
+        except Exception:
+            box = None
+        if box and len(box) == 2:
+            lo, hi = sorted(float(v) * x_unit_sec for v in box)
+            fp = (round(lo, 3), round(hi, 3))
+            if fp != st.session_state.get(f"{key}_picklast") and hi > lo:
                 st.session_state[f"{key}_picklast"] = fp
-                try:
-                    xv = float(p0["x"]) * x_unit_sec
-                except (KeyError, TypeError, ValueError):
-                    xv = None
-                if xv is not None and np.isfinite(xv):
-                    st.session_state[pick_key] = xv
-                    st.session_state[f"{key}_pick_reset"] = True     # switch the toggle off next run
-                    st.rerun()
+                st.session_state[pick_key] = fp
+                st.rerun()
         return
     if ruler_on:
         # Plotly only reports clicks on MARKERS, never on a bare line. Give

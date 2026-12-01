@@ -11,7 +11,7 @@ numpy / pandas (no Streamlit), shared by the group view and the tests.
    so activity that crosses midnight is never cut in two. Colour = the binned
    signal; ticks = pellets. Double-plotted actograms are the standard way to
    show daily rhythms in circadian work, and long-term photometry papers show
-   their signal the same way (e.g. Douglass et al. 2024, Cell Metabolism:
+   their signal the same way (e.g. Douglass et al. 2025, Cell Metabolism:
    recordings of up to a month, double-plotted heatmaps of the signal and of
    feeding).
 
@@ -196,4 +196,115 @@ def slope_stats(df):
     return per, pd.DataFrame(grp)
 
 
-__all__ = ["actogram", "dark_spans_48h", "meal_responses", "slope_stats"]
+# =============================================================================
+# 3. AVERAGE RESPONSE ± SEM AROUND EVENTS (Douglass et al. 2025, Cell Metab.)
+# =============================================================================
+
+EVENT_KINDS = ["Meal start", "Meal end", "Every pellet", "Isolated pellets", "Marked event"]
+
+
+def event_onsets(m, kind, max_gap_s=300.0, min_pellets=1, isolation_s=45.0, label=None):
+    """
+    Event times (s on the member's axis).
+      Meal start / end   first / last pellet of each meal (fed3.find_meals)
+      Every pellet       every pellet taken
+      Isolated pellets   pellets with no other pellet in the `isolation_s` before them (the Lowell-lab
+                         2025 Neuron paper used pokes not preceded by another within 45 s, so that the
+                         baseline of one is not the response to the previous)
+      Marked event       the events typed in the Events table (all, or those named `label`)
+    """
+    p = np.sort(np.asarray(m.get("pellets", []), float))
+    if kind in ("Meal start", "Meal end"):
+        meals = fed3.find_meals(p, max_gap_s, min_pellets)
+        return meals["onset" if kind == "Meal start" else "offset"].to_numpy(float) if len(meals) else np.zeros(0)
+    if kind == "Every pellet":
+        return p
+    if kind == "Isolated pellets":
+        if p.size == 0:
+            return p
+        gap = np.r_[np.inf, np.diff(p)]
+        return p[gap > isolation_s]
+    ev = [t for t, lab in (m.get("events") or []) if label is None or lab == label]
+    return np.asarray(sorted(ev), float)
+
+
+def event_response(t, y, onsets, pre, post, renorm=(-200.0, 0.0), base=(-100.0, -50.0), resp=(0.0, 50.0), dt=None):
+    """
+    One animal's events: each trace minus its own pre-event mean (`renorm`), then averaged.
+    Returns dict: tax, curve (mean over events), n, pre (mean over `base`), post (mean over `resp`),
+    delta (= post - pre, averaged over events), per-event deltas.
+    """
+    mat, tax, kept = fed3.aligned_matrix(t, y, onsets, pre, post, baseline=renorm, dt=dt)
+    if mat.shape[0] == 0:
+        return {"tax": tax, "curve": np.full(tax.size, np.nan), "n": 0, "pre": np.nan, "post": np.nan,
+                "delta": np.nan, "deltas": np.zeros(0), "kept": kept}
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        bm = (tax >= base[0]) & (tax <= base[1])
+        rm = (tax >= resp[0]) & (tax <= resp[1])
+        pre_v = np.nanmean(mat[:, bm], axis=1)
+        post_v = np.nanmean(mat[:, rm], axis=1)
+        d = post_v - pre_v
+        return {"tax": tax, "curve": np.nanmean(mat, axis=0), "n": int(mat.shape[0]),
+                "pre": float(np.nanmean(pre_v)), "post": float(np.nanmean(post_v)), "delta": float(np.nanmean(d)),
+                "deltas": d, "kept": kept}
+
+
+# =============================================================================
+# 4. DAILY RHYTHM: 1-h bins and cosinor (Douglass et al. 2025, Cell Metab.)
+# =============================================================================
+
+def hourly_profile(t, y, clock_start, lights_on_h):
+    """
+    Mean signal in each hour of the light-dark cycle, ZT 0-23 (ZT 0 = lights on), averaged over days.
+    Returns (means[24], counts[24] = samples per hour).
+    """
+    if clock_start is None or lights_on_h is None:
+        return np.full(24, np.nan), np.zeros(24, int)
+    t = np.asarray(t, float)
+    y = np.asarray(y, float)
+    ok = np.isfinite(t) & np.isfinite(y)
+    cs = pd.Timestamp(clock_start)
+    hod = ((cs - cs.normalize()).total_seconds() + t[ok]) / 3600.0
+    zt = np.floor((hod - lights_on_h) % 24.0).astype(int) % 24
+    s = np.bincount(zt, weights=y[ok], minlength=24)
+    c = np.bincount(zt, minlength=24)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        means = np.where(c > 0, s / np.maximum(c, 1), np.nan)
+    return means, c
+
+
+def cosinor(hours, values, period=24.0):
+    """
+    Single-component cosinor fit, values = M + A cos(2 pi (h - phi) / period).
+    Returns dict: mesor M, amplitude A, acrophase phi (hour of the peak, 0-period), r2, p (F-test of
+    the rhythm against a flat line), n.
+    """
+    h = np.asarray(hours, float)
+    v = np.asarray(values, float)
+    ok = np.isfinite(h) & np.isfinite(v)
+    h, v = h[ok], v[ok]
+    out = {"mesor": np.nan, "amplitude": np.nan, "acrophase": np.nan, "r2": np.nan, "p": np.nan, "n": int(h.size)}
+    if h.size < 4:
+        return out
+    w = 2 * np.pi / period
+    X = np.column_stack([np.ones_like(h), np.cos(w * h), np.sin(w * h)])
+    beta, *_ = np.linalg.lstsq(X, v, rcond=None)
+    fit = X @ beta
+    ss_res = float(np.sum((v - fit) ** 2))
+    ss_tot = float(np.sum((v - v.mean()) ** 2))
+    amp = float(np.hypot(beta[1], beta[2]))
+    phase = float((np.arctan2(beta[2], beta[1]) / w) % period)
+    r2 = 1 - ss_res / ss_tot if ss_tot > 0 else np.nan
+    p = np.nan
+    if h.size > 3 and ss_res > 0:
+        from scipy import stats as ss
+        F = ((ss_tot - ss_res) / 2) / (ss_res / (h.size - 3))
+        p = float(ss.f.sf(F, 2, h.size - 3))
+    out.update(mesor=float(beta[0]), amplitude=amp, acrophase=phase, r2=float(r2), p=p)
+    return out
+
+
+__all__ = ["actogram", "dark_spans_48h", "meal_responses", "slope_stats", "event_onsets", "event_response",
+           "hourly_profile", "cosinor", "EVENT_KINDS"]

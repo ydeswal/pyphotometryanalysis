@@ -539,6 +539,7 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
                                     + " " + _sc.SMOOTHING_HELP) \
             if "running" in kind else 30.0
         time_mode = sc[2].radio("Time axis", TIME_AXES, key="fed_time_axis", horizontal=True,
+                                index=TIME_AXES.index(gt.TIME_LABELS) if gt.TIME_LABELS in TIME_AXES else 0,
                                 help="Clock time is the PC wall clock that the FED3 and photometry "
                                      "share. Recording time is the time since this photometry "
                                      "recording started (time 00:00:00).") \

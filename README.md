@@ -35,6 +35,56 @@ allowed.
 
 ---
 
+## 1 December 2026 (v14): baseline explorer, combine / cut, group comparisons, paper methods
+
+**Run it on a Mac:** double-click **PyPhotometry Analysis.app** (see `MAC_INSTALL.md` for the one-time setup;
+no command line or git needed).
+
+**Baseline explorer** (one recording → *Baseline explorer*). The whole recording is shown. Drag across any
+stretch and it becomes the baseline (blue); switch **Normalisation** between *Whole recording*, *My baseline*
+and *Compare both* (stacked, same time axis) as often as you like, and every other graph of the recording follows
+the choice. *Dragging on the graph sets → Response window* marks where to look for the peak (amber), e.g. take the
+dip before a peak as the baseline and the peak as the response. The numbers: change at the peak (% of the baseline
+level), z against the baseline, z on the whole-recording scale, time to peak, τ (63 % of the change), return to
+baseline. Presets: the X min before a time, before lights off, before lights on, the first X min.
+
+**Lights on/off** (one recording, and Group analysis → *Lights on/off transitions*): every lights change cut out,
+each normalised to its own X min before; each day, mean ± SEM, change over the first Y min, τ. Light times are a
+global setting (sidebar → Graph display; default lights off 10 AM, on 10 PM).
+
+**Group analysis**
+- *Baseline I choose*: drag the baseline (and response window) on the group graph; show your baseline, the whole
+  recording or both stacked; *Response against your baseline* gives a graph, a table and a group comparison.
+- *Quantify groups (time windows)*: mean / area / max / min of every recording in window A (optionally minus window
+  B), then **compare groups**: dots for every animal, mean ± SEM, Welch's t + Mann-Whitney (2 groups), ANOVA +
+  Kruskal-Wallis + Holm-corrected pairwise tests (3+), one-sample tests (1 group). Animals are the unit
+  (recordings of one animal are averaged first). The same comparison block appears under every new analysis.
+- *Average response ± SEM* (Douglass et al. 2025, Cell Metab.): line up on meal start, meal end, every pellet,
+  isolated pellets (no other pellet in the previous 45 s, as in the Lowell lab's 2025 Neuron paper) or a marked
+  event; each event renormalised to its own pre-event mean (200 s for meals, 20 s for bouts), averaged per animal,
+  then mean ± SEM; right panel: before vs after for every animal with paired t-test and Wilcoxon. With simple and
+  detailed reading guides.
+- *Daily rhythm (ZT, cosinor)*: 1-h bins of the light-dark cycle, group mean ± SEM, a 24-h cosinor per animal
+  (mesor, amplitude, acrophase, R², p), as in Douglass et al. 2025.
+- Clock time and recording time on every time axis (sidebar → Graph display → Time labels).
+
+**Combine or cut recordings** (new display). Join recordings (e.g. consecutive days):
+- *No offset*: every part keeps its real time stamps; the time between sessions is left empty.
+- *Offset*: you choose which recording(s) to shift and by how much.
+- Each part keeps the dF/F of its own session. z is recomputed over the combined recording, or each part keeps
+  its own.
+- Cut a stretch out of a recording as a recording of its own: it starts at 0 and keeps its clock times.
+- New recordings appear in every view and download as processed CSVs the app reads back.
+
+**Fixed / checked**
+- Panel titles no longer overlap the graphs in *Each recording* and *Heatmap*.
+- The Cell Metabolism paper is cited as Douglass et al. 2025 (37:708; online Dec 2024) everywhere. Before, it was
+  partly cited as 2024.
+- The new maths has its own tests, checked against hand calculations: `test_analyses.py` covers a peak measured
+  against the dip before it, τ of a 50-s rise = 50 s, +10 % at lights off, cosinor parameters recovered exactly,
+  ZT bins, event averages, the animal as the unit and Welch's t. `test_recording_tools.py` covers gaps, overlaps,
+  shifts, three days, cuts and z.
+
 ## 17 November 2026 (b): group baseline you can see, meals by size and timing
 
 **Group analysis → "Normalise to a baseline I choose"** is now a switch at the top of the group settings. Turn it
@@ -115,7 +165,7 @@ z-score shading, on by default for clock-timed recordings ≥ 2 h, and Group ana
 **Two new Group analysis views** (`longitudinal.py`):
 - *Actogram (days, double-plotted)*: each row is a day and the next one (0–48 h), signal as colour, pellets as
   ticks, the dark phase as a bar on top; the standard way to see daily rhythms and their drift
-  (cf. Douglass et al. 2024, Cell Metab.).
+  (cf. Douglass et al. 2025, Cell Metab.).
 - *Meal size vs response*: every meal's signal change (before vs after its first pellet) against its size,
   a fit per animal, Spearman ρ and slope per animal, and the group's slopes tested against 0 with the animal as
   the unit (Loewinger et al. 2024). Calorie-tracking neurons such as AgRP neurons should give a slope that is
@@ -271,7 +321,7 @@ mean ± SEM). Event times can be edited per recording. Code: `signal_check.py`; 
 ### Sliding mean: on/off everywhere, with a recommended window
 A sliding mean shows slow trends and hides anything shorter than its window. Recommended: **off** for
 recordings under 30 min and for events lasting seconds; otherwise about 1/50 of the recording (1 h → 1 min,
-4 h → 5 min, 12 h → 15 min, ≥ 24 h → 30 min, the Douglass et al. 2024 window). The single-recording dF/F and
+4 h → 5 min, 12 h → 15 min, ≥ 24 h → 30 min, the Douglass et al. 2025 window). The single-recording dF/F and
 z-score graphs, side-by-side graphs, feeding view and group view all start with this recommendation.
 
 ### Clearer pipeline warnings
@@ -310,7 +360,7 @@ Options, and why:
   animal's own total (removes differences in appetite, shows timing), % of
   animals eating, or rolling eating rate. Times without FED logging are
   missing, never zero.
-- **Meal definition** presets: Douglass et al. 2024 (gap ≥ 300 s, any size;
+- **Meal definition** presets: Douglass et al. 2025 (gap ≥ 300 s, any size;
   default, keeps a clean baseline before each meal), FED3 paper (gap < 60 s,
   ≥ 5 pellets), short meals (gap < 60 s, ≥ 2), or custom.
 - **Smoothing** including the 30-min running mean used for long recordings.
@@ -319,7 +369,7 @@ Options, and why:
   across animals. The per-meal changes can be downloaded with animal IDs for
   a mixed model.
 
-References: Douglass AM et al. (2024) *Cell Metabolism* 37:708 (pyPhotometry
+References: Douglass AM et al. (2025) *Cell Metabolism* 37:708 (pyPhotometry
 with Doric mini-cubes, recordings up to a month: 30-min running mean, group
 mean ± SEM on a ZT axis, double-plotted heatmaps, meals ≥ 300 s apart,
 baseline-subtracted meal responses). Loewinger G et al. (2024) *eLife*, article 95802

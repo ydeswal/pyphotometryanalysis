@@ -52,9 +52,10 @@ _SIG = "#0072B2"
 _FED = "#b45309"
 _DARK = "rgba(15,23,42,0.055)"
 
-VIEWS = ["Combined (group mean)", "Each recording", "Heatmap", "Actogram (days, double-plotted)",
-         "Meals: size & timing", "Meal size vs response", "Event response & signal check", "Meal-aligned (group)",
-         "Feeding pattern table"]
+VIEWS = ["Combined (group mean)", "Each recording", "Heatmap", "Quantify groups (time windows)",
+         "Average response ± SEM", "Lights on/off transitions", "Daily rhythm (ZT, cosinor)",
+         "Actogram (days, double-plotted)", "Meals: size & timing", "Meal size vs response",
+         "Event response & signal check", "Meal-aligned (group)", "Feeding pattern table"]
 RATIO = "465 ÷ 405 ratio (raw)"
 RAW_KINDS = (fed_view.RAW_BOTH, RATIO, "465 raw", "405 raw", "465 filtered")
 _UV = "#009E73"
@@ -62,14 +63,14 @@ _EV = "#dc2626"
 EVENT_TIME_KINDS = ["Recording time", "Clock time"]
 BIN_OPTS = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600]
 MEAL_PRESETS = {
-    "Douglass et al. 2024: gap ≥ 300 s, any size": (300.0, 1),
+    "Douglass et al. 2025: gap ≥ 300 s, any size": (300.0, 1),
     "FED3 paper (2021): gap < 60 s, ≥ 5 pellets": (60.0, 5),
     "Short meals: gap < 60 s, ≥ 2 pellets": (60.0, 2),
     "Custom": None,
 }
 
 REFERENCES = (
-    "Methods follow: Douglass et al. 2024, <i>Cell Metabolism</i> (pyPhotometry + Doric mini-cubes, recordings up "
+    "Methods follow: Douglass et al. 2025, <i>Cell Metabolism</i> (pyPhotometry + Doric mini-cubes, recordings up "
     "to a month: 30-min running mean, group mean ± SEM on ZT, meals ≥ 300 s apart); Loewinger et al. 2024, "
     "<i>eLife</i> (animal as the unit for group statistics); Matikainen-Ankney et al. 2021, <i>eLife</i> (FED3: "
     "meals, pellets per hour as mean ± SEM).")
@@ -133,10 +134,18 @@ def axis_labeler(alignment, ref_clock, lights_on=None):
     return f
 
 
+_SAME_START = [False]    # set by render(): all recordings started within 2 min of each other
+
+
 def ticks(alignment, x0, x1, ref_clock, lights_on=None):
     step = _nice_step(x1 - x0)
     if alignment.startswith("Clock"):
-        vals, labs = gt.time_ticks(x0, x1, ref_clock)
+        # clock time, and below it the time since the first recording started
+        return gt.axis_ticks(x0, x1, ref_clock)
+    if alignment.startswith("Time since recording") and _SAME_START[0] and ref_clock is not None \
+            and gt.TIME_LABELS != "Recording time":
+        # all recordings started together, so one clock time fits every one of them
+        vals, labs = gt.axis_ticks(x0, x1, ref_clock)
         return vals, labs
     lab = axis_labeler(alignment, ref_clock, lights_on)
     start = np.ceil(x0 / step) * step
@@ -155,6 +164,11 @@ def ticks(alignment, x0, x1, ref_clock, lights_on=None):
 
 
 def axis_title(alignment, event_label=None):
+    if alignment.startswith("Clock") and gt.TIME_LABELS.startswith("Clock +"):
+        return "Clock time  ·  <span style='color:#64748b'>time since the first recording started</span>"
+    if alignment.startswith("Time since recording") and _SAME_START[0] and gt.TIME_LABELS != "Recording time":
+        return ("Clock time  ·  <span style='color:#64748b'>time since the recordings started</span>"
+                if gt.TIME_LABELS.startswith("Clock +") else "Clock time (all recordings started together)")
     return {"Clock": "Clock time", "Time of day": "Time of day (recordings from different days overlaid)",
             "Time since recording": "Time since each recording started (0 = start)",
             "Time since first pellet": "Time since each animal's first pellet",
@@ -360,7 +374,10 @@ def each_figure(S, F_counts, members, alignment, ref, lights_on, darks, layout, 
         fig.update_xaxes(title_text=axis_title(alignment))
         fig.update_yaxes(title_text=sig_label)
         return _style(fig, int(560 * height_mult))
-    fig = make_subplots(rows=k, cols=1, shared_xaxes=True, vertical_spacing=min(0.035, 0.25 / max(k, 1)),
+    total_h = int((175 * k + 150) * height_mult)
+    gap_px = 42                                  # room for each panel's title above it
+    fig = make_subplots(rows=k, cols=1, shared_xaxes=True,
+                        vertical_spacing=min(0.3 / max(k - 1, 1), gap_px / max(total_h - 130, 1)) if k > 1 else 0.0,
                         specs=[[{"secondary_y": True}] for _ in range(k)],
                         subplot_titles=[f"{S['animals'][i]} · {S['groups'][i]}" if len(set(S["groups"])) > 1
                                         else S['rows'][i] if S['animals'][i] == S['rows'][i]
@@ -418,13 +435,13 @@ def each_figure(S, F_counts, members, alignment, ref, lights_on, darks, layout, 
     fig.update_xaxes(title_text=axis_title(alignment), row=k, col=1)
     fig.update_yaxes(title_text=sig_label, row=(k + 1) // 2, col=1, secondary_y=False)
     fig.update_annotations(font=dict(size=12, color="#334155"))
-    return _style(fig, int((150 * k + 140) * height_mult))
+    return _style(fig, total_h)
 
 
 def heatmap_figure(S, F, alignment, ref, lights_on, sig_label, centred, height_mult, row_events=None):
     rows = 2 if F is not None else 1
     labels = [f"{a} · {g}" if len(set(S["groups"])) > 1 else a for a, g in zip(S["animals"], S["groups"])]
-    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.08,
+    fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.16 if rows > 1 else 0.05,
                         subplot_titles=[sig_label, "Pellets per bin"][:rows])
     zmax = np.nanpercentile(np.abs(S["M"]), 98) if np.isfinite(S["M"]).any() else 1
     _hx, _hz = gt.heatmap_arrays(S["x"], S["M"])
@@ -771,10 +788,12 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
     med_dur = float(np.median(durations)) if durations else 0.0
     no_clock = [n for n, v in clock_starts.items() if v is None]
     starts_differ = spread > max(60.0, 0.05 * med_dur) or bool(no_clock)
-    pick_on = st.toggle("Normalise to a baseline I choose (click the graph where it should end)", key="grp_bl_pick_on",
-                        help="Every recording is normalised to the same period on the time axis: the hours/minutes "
-                             "before the moment you click (or type). The graphs then show z against that baseline, "
-                             "and 'Response after the baseline' shows each recording's peak against it.")
+    pick_on = st.toggle("Baseline I choose: drag across the graph (same stretch of the time axis for every "
+                        "recording)", key="grp_bl_pick_on",
+                        help="Every recording is normalised to the same stretch of the time axis, chosen by dragging "
+                             "across the graph or typing it. Switch between your baseline, the whole recording, or "
+                             "both stacked. Drag a response window too, and 'Response against your baseline' gives "
+                             "every recording's peak or dip against that baseline, with group mean ± SEM.")
     if pick_on:
         for _k in ("grp_norm_raw", "grp_norm_proc"):     # switch the normalisation to a baseline one
             if "baseline" not in str(st.session_state.get(_k, "")).lower():
@@ -799,29 +818,38 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
                                "% change from a baseline.")
     stat = c[3].selectbox("Group line and band", ga.STATS, key="grp_stat")
     span0 = max(durations) if durations else 3600.0
-    bl_end_text, bl_choose = None, False
-    if "baseline" in norm.lower():
+    bl_choose = False
+    bl_show = "My baseline"
+    if "baseline" in norm.lower() and pick_on:
+        bl_choose = True
+        # a drag on a graph (chart_block stores it in grp_bl_sel) fills the boxes before they are drawn
+        sel = st.session_state.get("grp_bl_sel")
+        if sel is not None and sel != st.session_state.get("grp_bl_sel_done"):
+            st.session_state["grp_bl_sel_done"] = sel
+            names = ("grp_bl_a", "grp_bl_b") if st.session_state.get("grp_bl_drag", "Baseline") == "Baseline" \
+                else ("grp_bl_ra", "grp_bl_rb")
+            st.session_state[names[0]] = _fmt_axis(sel[0], alignment, st.session_state.get("grp_ref"))
+            st.session_state[names[1]] = _fmt_axis(sel[1], alignment, st.session_state.get("grp_ref"))
+        _bc = st.columns([1.05, 1.05, 1.05, 1.05, 1.9, 1.5])
+        _bc[0].text_input("Baseline from", key="grp_bl_a", placeholder="drag, or 1:00:00 / 3:00 PM")
+        _bc[1].text_input("Baseline to", key="grp_bl_b", placeholder="drag, or 1:30:00 / 3:30 PM")
+        _bc[2].text_input("Response from", key="grp_bl_ra", placeholder="default: baseline end")
+        _bc[3].text_input("Response to", key="grp_bl_rb", placeholder="default: + baseline length")
+        bl_show = _bc[4].radio("Show", ["My baseline", "Whole recording", "Compare both"], horizontal=True,
+                               key="grp_bl_show",
+                               help="Flip between the normalisation to your baseline and the whole-recording "
+                                    "z-score; the chosen baseline is kept.")
+        _bc[5].radio("Dragging sets", ["Baseline", "Response window"], horizontal=True, key="grp_bl_drag")
+        base_min = 30.0
+    elif "baseline" in norm.lower():
         _bc = st.columns([0.7, 0.7, 2.6])
         dflt_h, dflt_m = (0, 30.0) if span0 >= 2 * 3600 else (0, 0.5)
         bl_h = _bc[0].number_input("Baseline: hours", 0, 96, dflt_h, 1, key="grp_bl_h")
         bl_m = _bc[1].number_input("minutes", 0.0, 59.99, dflt_m, 0.5, key=f"grp_bl_m_{dflt_m:g}")
         base_min = max(bl_h * 60.0 + bl_m, 0.05)
-        bl_choose = bool(pick_on)
-        if not bl_choose:
-            _bc[2].caption("Baseline: the first minutes of each recording (or the minutes before the event / first "
-                           "pellet when lined up on it). To pick the moment yourself, switch on **Normalise to a "
-                           "baseline I choose** above.")
-        if bl_choose:
-            if st.session_state.get("grp_bl_end") is not None and \
-                    st.session_state.get("grp_bl_synced") != (st.session_state["grp_bl_end"], alignment):
-                st.session_state["grp_bl_txt"] = _fmt_axis(st.session_state["grp_bl_end"], alignment,
-                                                           st.session_state.get("grp_ref"))
-                st.session_state["grp_bl_synced"] = (st.session_state["grp_bl_end"], alignment)
-            bl_end_text = _bc[2].text_input("Baseline ends at (time on the graph's axis)", key="grp_bl_txt",
-                                          placeholder="click the graph, or type e.g. 1:30:00 / 3:05 PM",
-                                          help="Clock time with AM/PM (3:05 PM) when lined up by clock or time of "
-                                               "day; otherwise H:MM:SS on the x axis (with clock alignment, H:MM:SS "
-                                               "counts from the first recording's start).")
+        _bc[2].caption("Baseline: the first minutes of each recording (or the minutes before the event / first "
+                       "pellet when lined up on it). To choose the stretch yourself, switch on **Baseline I "
+                       "choose** above.")
     else:
         base_min = 30.0 if span0 >= 2 * 3600 else 0.5
     ev_label = None
@@ -860,10 +888,10 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
             gap, minp = MEAL_PRESETS[preset]
             d[3].caption(f"Meals: pellets less than {gap:g} s apart, at least {minp} pellet(s).")
         e = st.columns(4)
-        _on_t = e[0].text_input("Lights on", "10:00 PM", key="grp_on_t",
+        _on_t = e[0].text_input("Lights on", gt.fmt_tod(gt.LIGHTS_ON_H), key="grp_on_t",
                                 help="e.g. 10:00 PM, 7:00 am or 22:00. Default: reversed cycle, lights on "
                                      "10 PM to 10 AM.")
-        _off_t = e[1].text_input("Lights off (dark starts)", "10:00 AM", key="grp_off_t",
+        _off_t = e[1].text_input("Lights off (dark starts)", gt.fmt_tod(gt.LIGHTS_OFF_H), key="grp_off_t",
                                  help="e.g. 10:00 AM, 7:00 pm or 10:00")
         lights_on, lights_off = gt.parse_tod(_on_t), gt.parse_tod(_off_t)
         if lights_on is None or lights_off is None:
@@ -948,19 +976,34 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
                                                   sessions, None, None, mg / 1000.0))
     ref = ga.reference_clock(fed_members)
     st.session_state["grp_ref"] = ref
-    bl_end = None
+    _starts = [m["cs"] for m in members if m.get("cs") is not None]
+    _SAME_START[0] = bool(_starts) and len(_starts) == len(members) and \
+        (max(_starts) - min(_starts)).total_seconds() <= 120
+    bl_end, bl_resp = None, None
     st.session_state["grp_bl_end_used"] = None
     if bl_choose:
-        bl_end = _parse_axis(bl_end_text, alignment, ref) if bl_end_text else None
-        if bl_end_text and bl_end is None:
-            st.warning("The baseline end time was not understood; use the units of the x axis.")
-        if bl_end is not None:
-            st.session_state["grp_bl_end"] = bl_end
-            st.session_state["grp_bl_synced"] = (bl_end, alignment)
+        ta, tb = st.session_state.get("grp_bl_a", ""), st.session_state.get("grp_bl_b", "")
+        xa = _parse_axis(ta, alignment, ref) if ta else None
+        xb = _parse_axis(tb, alignment, ref) if tb else None
+        if (ta or tb) and (xa is None or xb is None):
+            st.warning("The baseline times were not understood; use the units of the x axis (clock time with AM/PM, "
+                       "or H:MM:SS).")
+        if xa is not None and xb is not None and xb != xa:
+            xa, xb = sorted((xa, xb))
+            bl_end, base_min = xb, (xb - xa) / 60.0
             st.session_state["grp_bl_end_used"] = bl_end
+            st.session_state["grp_bl_min_used"] = base_min
+            ra, rb = st.session_state.get("grp_bl_ra", ""), st.session_state.get("grp_bl_rb", "")
+            xra = _parse_axis(ra, alignment, ref) if ra else None
+            xrb = _parse_axis(rb, alignment, ref) if rb else None
+            bl_resp = tuple(sorted((xra, xrb))) if xra is not None and xrb is not None and xra != xrb else \
+                (xb, xb + max(xb - xa, 60.0))
         else:
-            st.info("Click the graph below where the baseline should end (or type the time above). Until then "
-                    "each recording is normalised to its first minutes.")
+            st.info("Drag across the graph below over the stretch to use as the baseline (switch on **🎯 Select by "
+                    "dragging** above the graph), or type it. Until then the whole-recording z-score is shown.")
+    norm_shown = norm
+    if bl_choose and (bl_end is None or bl_show == "Whole recording"):
+        norm_shown = "z-score (whole recording)" if norm.startswith("z") else "As recorded"
     spans = []
     for m in members:
         off = ga.align_offset(m, alignment, ref)
@@ -1006,7 +1049,11 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
                + sc.SMOOTHING_HELP + "\n\n" + f"**{norm}.** {notes[0]}\n\n**{stat}.** {notes[1]}"
                + (f"\n\n**{fed_mode}.** {notes[2]}" if len(notes) > 2 and notes[2] else ""))
 
-    S = ga.signal_matrix(members, alignment, norm, bin_s, k, base_min, ref, per_animal, baseline_end=bl_end)
+    S = ga.signal_matrix(members, alignment, norm_shown, bin_s, k, base_min, ref, per_animal, baseline_end=bl_end)
+    S_whole = None
+    if bl_choose and bl_end is not None and bl_show == "Compare both":
+        S_whole = ga.signal_matrix(members, alignment, "z-score (whole recording)" if norm.startswith("z")
+                                   else "As recorded", bin_s, k, base_min, ref, per_animal)
     if S is None:
         st.warning("None of the selected recordings can be lined up this way (e.g. no pellets for "
                    "'Time since first pellet', or no event).")
@@ -1014,7 +1061,7 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
     S2 = None
     if kind == fed_view.RAW_BOTH:
         m405 = [dict(m, y=m["y405"]) for m in members if m.get("y405") is not None]
-        S2 = ga.signal_matrix(m405, alignment, norm, bin_s, k, base_min, ref, per_animal,
+        S2 = ga.signal_matrix(m405, alignment, norm_shown, bin_s, k, base_min, ref, per_animal,
                               baseline_end=bl_end) if m405 else None
     if bl_end is not None and not np.isfinite(S["M"]).any():
         st.warning("No recording has data in the chosen baseline period, so nothing can be normalised to it. "
@@ -1035,15 +1082,14 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
                 if ax.startswith("xaxis") and fig.layout[ax].title.text:
                     fig.layout[ax].title.text = fig.layout[ax].title.text.replace("'event'", f"'{ev_label}'")
         if bl_end is not None:
-            try:
-                fig.add_vrect(x0=bl_end - base_min * 60.0, x1=bl_end, fillcolor="rgba(37,99,235,0.10)", line_width=0,
-                              layer="below", row="all", col=1)
-                fig.add_vline(x=bl_end, line=dict(color="#2563eb", width=1.4, dash="dot"), row="all", col=1)
-            except Exception:
-                fig.add_vrect(x0=bl_end - base_min * 60.0, x1=bl_end, fillcolor="rgba(37,99,235,0.10)",
-                              line_width=0, layer="below")
+            for (x0_, x1_), fill in (((bl_end - base_min * 60.0, bl_end), "rgba(37,99,235,0.13)"),
+                                     (bl_resp, "rgba(245,158,11,0.14)")):
+                try:
+                    fig.add_vrect(x0=x0_, x1=x1_, fillcolor=fill, line_width=0, layer="below", row="all", col=1)
+                except Exception:
+                    fig.add_vrect(x0=x0_, x1=x1_, fillcolor=fill, line_width=0, layer="below")
         return fig
-    pick = "grp_bl_end" if bl_choose else None
+    pick = "grp_bl_sel" if bl_choose else None
 
     if view == "Combined (group mean)":
         F = ga.fed_matrix(fed_members, alignment, bin_s, fed_mode, ref, per_animal=per_animal) \
@@ -1055,11 +1101,22 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
                               darks, show_each, sig_label, fed_label, int(760 * h), S2=S2,
                               evs=[e for v in rev.values() for e in v], min_n=min_n)
         _x_hover(fig, lab)
+        if S_whole is not None:
+            st.markdown("**Normalised to your baseline** (blue band)")
         gt.chart_block(retitle(fig), key="grp_combined", max_points=max_points, clock_start=clock_for_ruler,
-                       config=config, pick_key=pick, pick_default=True)
+                       config=config, pick_key=pick, pick_default=bl_choose and bl_end is None)
+        if S_whole is not None:
+            st.markdown("**Normalised to the whole recording** (same data, z over each whole recording)")
+            figw = combined_figure(S_whole, None, stat, alignment, ref,
+                                   lights_on if alignment.startswith("Time of day") else None, darks, show_each,
+                                   "z (whole recording)" if norm.startswith("z") else sig_label, fed_label,
+                                   int(520 * h), evs=[e for v in rev.values() for e in v], min_n=min_n)
+            _x_hover(figw, lab)
+            gt.chart_block(retitle(figw), key="grp_combined_whole", max_points=max_points,
+                           clock_start=clock_for_ruler, config=config)
         _downloads(S, F, stat, lab, "combined", S2)
         if bl_end is not None:
-            _baseline_response_table(members, alignment, ref, bl_end, base_min, sig_label, stat, h)
+            _baseline_response_table(members, alignment, ref, bl_end, base_min, sig_label, stat, h, bl_resp)
 
     elif view == "Each recording":
         layout = st.radio("Layout", ["Stacked panels", "One graph"], horizontal=True, key="grp_layout")
@@ -1072,9 +1129,9 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
                           darks, layout, sig_label, bars, h, S2=S2, row_events=rev, own_axis_405=own_axis)
         _x_hover(fig, lab)
         gt.chart_block(retitle(fig), key="grp_each_fig", max_points=max_points * 2, clock_start=clock_for_ruler,
-                       config=config, pick_key=pick, pick_default=True)
+                       config=config, pick_key=pick, pick_default=bl_choose and bl_end is None)
         if bl_end is not None:
-            _baseline_response_table(members, alignment, ref, bl_end, base_min, sig_label, stat, h)
+            _baseline_response_table(members, alignment, ref, bl_end, base_min, sig_label, stat, h, bl_resp)
         th.explain("How to read this graph", "Dashed red lines: events. Ticks above each trace mark single "
                    "pellets; shaded areas are the dark phase." + (" Blue: 465, green: 405." if S2 is not None
                                                                      else ""))
@@ -1088,6 +1145,20 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
         if S2 is not None:
             th.explain("How to read this graph", "The heatmap shows the 465 channel; see *Each recording* for 405.")
         st.plotly_chart(retitle(fig), width="stretch", config=config, key="grp_heat")
+
+    elif view == "Quantify groups (time windows)":
+        _quantify_view(members, norm_shown, base_min, bl_end, alignment, ref, sig_label, h)
+
+    elif view == "Average response ± SEM":
+        _avg_response_view(members, norm_shown, base_min, bl_end, alignment, ref, gap, minp, ev_labels, stat,
+                           sig_label, config, h)
+
+    elif view == "Lights on/off transitions":
+        _lights_view(members, stat, sig_label, config, h)
+
+    elif view == "Daily rhythm (ZT, cosinor)":
+        _rhythm_view(members, norm_shown, base_min, bl_end, alignment, ref, lights_on, stat, sig_label, config, h,
+                     lights_off)
 
     elif view == "Actogram (days, double-plotted)":
         _actogram_view(members, norm, base_min, bl_end, alignment, ref, bin_s, lights_on, lights_off, sig_label,
@@ -1545,25 +1616,28 @@ def _parse_axis(text, alignment, ref):
     return parse_recording_time(text)
 
 
-def _baseline_response_table(members, alignment, ref, end_x, base_min, sig_label, stat="Mean ± SEM", h=1.0):
-    """Graph + table: every recording against the SAME baseline moment on the shared axis."""
+def _baseline_response_table(members, alignment, ref, end_x, base_min, sig_label, stat="Mean ± SEM", h=1.0,
+                             resp=None):
+    """Graph + table: every recording against the SAME baseline stretch on the shared axis; the peak / dip
+    is looked for in the response window `resp` (shared-axis seconds; default: as long as the baseline,
+    right after it)."""
     import baseline as bl
-    with st.expander("Response after the baseline: graph and table, each recording", expanded=True):
-        c = st.columns([1, 1, 1, 2])
-        resp_min = c[0].number_input("Response window (min)", 0.05, 24 * 60.0, float(max(base_min, 1.0)), 0.5,
-                                     key="grp_bl_resp")
-        direction = c[1].selectbox("Look for", ["Larger change", "Peak (up)", "Dip (down)"], key="grp_bl_dir")
-        smooth = c[2].number_input("Smooth (s)", 0.0, 600.0, 2.0, 0.5, key="grp_bl_sm")
-        base_s, resp_s = base_min * 60.0, resp_min * 60.0
+    with st.expander("Response against your baseline: graph, table and group comparison", expanded=True):
+        c = st.columns([1, 1, 3])
+        direction = c[0].selectbox("Look for", ["Larger change", "Peak (up)", "Dip (down)"], key="grp_bl_dir")
+        smooth = c[1].number_input("Smooth (s)", 0.0, 600.0, 2.0, 0.5, key="grp_bl_sm")
+        base_s = base_min * 60.0
+        ra, rb = resp if resp is not None else (end_x, end_x + max(base_s, 60.0))
+        resp_s = max(rb, end_x) - end_x
         rows, curves = [], []
         npts = 600
-        grid_step = (base_s + resp_s) / npts
+        grid_step = (base_s + max(resp_s, 1.0)) / npts
         for m in members:
             off = ga.align_offset(m, alignment, ref)
             if off is None or m["t"] is None:
                 continue
             x = m["t"] + off
-            r = bl.peak_vs_baseline(x, m["y"], end_x, base_s, resp_s,
+            r = bl.measure_response(x, m["y"], end_x - base_s, end_x, ra, rb,
                                     {"Larger change": "auto", "Peak (up)": "up", "Dip (down)": "down"}[direction],
                                     smooth)
             row = {"group": m["group"], "animal": m["animal"] or "", "recording": m["name"]}
@@ -1572,6 +1646,7 @@ def _baseline_response_table(members, alignment, ref, end_x, base_min, sig_label
                             "peak z (baseline only)": r["peak_z"],
                             "peak z (baseline + response)": r["peak_z_whole_window"],
                             "time to peak (s)": r["peak_time_s"],
+                            "tau 63 % (s)": r["tau_s"] if r["tau_s"] is not None else np.nan,
                             "back within 1 SD (s)": r["return_s"] if r["return_s"] is not None else np.nan,
                             "mean z over response": r["mean_z"], "AUC (z·s)": r["auc_z"]})
                 if m.get("dff_percent"):
@@ -1589,7 +1664,9 @@ def _baseline_response_table(members, alignment, ref, end_x, base_min, sig_label
             tx = -base_s + (np.arange(npts) + 0.5) * grid_step
             unit = 60.0 if base_s + resp_s > 600 else 1.0
             fig = go.Figure()
-            fig.add_vrect(x0=-base_s / unit, x1=0, fillcolor="rgba(37,99,235,0.10)", line_width=0, layer="below")
+            fig.add_vrect(x0=-base_s / unit, x1=0, fillcolor="rgba(37,99,235,0.13)", line_width=0, layer="below")
+            fig.add_vrect(x0=(ra - end_x) / unit, x1=(rb - end_x) / unit, fillcolor="rgba(245,158,11,0.14)",
+                          line_width=0, layer="below")
             fig.add_hrect(y0=-1, y1=1, fillcolor="rgba(100,116,139,0.10)", line_width=0, layer="below")
             groups = list(dict.fromkeys(g for _, g, _ in curves))
             for gi, g in enumerate(groups):
@@ -1629,10 +1706,11 @@ def _baseline_response_table(members, alignment, ref, end_x, base_min, sig_label
             summ.append(r)
         st.markdown("**Group mean ± SEM**")
         st.dataframe(pd.DataFrame(summ).astype(str), width="stretch", hide_index=True)
-        st.caption(f"Signal: {sig_label} before normalising. Baseline = the {base_min:g} min before the chosen "
-                   "moment (blue band); z = (signal − baseline mean) ÷ baseline SD of each recording; grey band = "
-                   "±1 SD. 'Baseline + response' is the same peak z-scored over both windows together, for "
-                   "comparison.")
+        st.caption(f"Signal: {sig_label} before normalising. Baseline = your {base_min:g}-min stretch (blue); the "
+                   "peak / dip is looked for in the response window (amber); times are from the start of the "
+                   "response window. z = (signal − baseline mean) ÷ baseline SD of each recording; grey band = ±1 "
+                   "SD. 'Baseline + response' is the same peak z-scored over both windows together, for comparison.")
+        _group_compare_block(tab, "grp_bl_cmp", h)
         st.download_button("Download (CSV)", tab.to_csv(index=False).encode(), "peak_vs_baseline_group.csv",
                            "text/csv", key="grp_bl_dl")
 
@@ -1881,3 +1959,447 @@ def _meals_view(members, alignment, ref, gap, minp, lights_on, lights_off, darks
                          "text/csv", key="grp_meals_dl")
     c[1].download_button("Download per animal (CSV)", tab.to_csv(index=False).encode(), "meals_per_animal.csv",
                          "text/csv", key="grp_meals_dl2")
+
+
+# =============================================================================
+# COMPARE GROUPS: one number per animal, dots + mean ± SEM, statistics
+# =============================================================================
+
+def _group_compare_block(tab, key, h=1.0, default_metric=None, title="Compare groups"):
+    """Pick a measure from `tab` (one row per recording: group, animal, recording, measures...) and
+    compare the groups: every animal as a dot, mean ± SEM bars, and the right test for the number of
+    groups (animals are the unit; several recordings of one animal are averaged first)."""
+    num = [c for c in tab.columns if c not in ("group", "animal", "recording", "note", "label")
+           and pd.to_numeric(tab[c], errors="coerce").notna().any()]
+    if not num or tab.empty:
+        return
+    st.markdown(f"**{title}**")
+    c = st.columns([2, 1.2, 2])
+    metric = c[0].selectbox("Measure", num, index=num.index(default_metric) if default_metric in num else 0,
+                            key=f"{key}_metric")
+    by_animal = c[1].radio("One value per", ["animal", "recording"], horizontal=True, key=f"{key}_unit",
+                           help="Animal (recommended): recordings of the same animal are averaged first, so every "
+                                "animal counts once. Recording: every recording counts once.") == "animal"
+    d = ga.per_animal_values(tab, metric, by_animal)
+    if d.empty:
+        st.info("No values for this measure.")
+        return
+    summ, tests = ga.compare_groups_values(d, metric)
+    fig = go.Figure()
+    groups = list(summ["group"])
+    for i, g in enumerate(groups):
+        col = PALETTE[i % len(PALETTE)]
+        v = d.loc[d["group"] == g, metric].to_numpy(float)
+        u = d.loc[d["group"] == g, "unit"].astype(str).to_numpy()
+        row = summ[summ["group"] == g].iloc[0]
+        fig.add_trace(go.Bar(x=[i], y=[row["mean"]], width=0.55,
+                             marker=dict(color=_rgba(col, 0.25), line=dict(color=col, width=2)),
+                             error_y=dict(type="data", array=[row["SEM"] if np.isfinite(row["SEM"]) else 0],
+                                          color=col, thickness=2, width=10),
+                             name=g, showlegend=False, hovertemplate=f"{g}: mean %{{y:.3g}}<extra></extra>"))
+        jit = np.random.default_rng(i).uniform(-0.16, 0.16, v.size) if v.size > 1 else np.zeros(v.size)
+        fig.add_trace(go.Scatter(x=i + jit, y=v, mode="markers", showlegend=False,
+                                 marker=dict(color=col, size=10, line=dict(color="white", width=1)),
+                                 customdata=u, hovertemplate="%{customdata}: %{y:.3g}<extra></extra>"))
+    fig.update_xaxes(tickvals=list(range(len(groups))), ticktext=groups, range=[-0.6, len(groups) - 0.4])
+    fig.add_hline(y=0, line=dict(color="#94a3b8", width=1))
+    fig.update_layout(template="plotly_white", height=int(380 * h), margin=dict(l=70, r=20, t=30, b=50),
+                      yaxis_title=metric, font=dict(color="#111827"), bargap=0.45)
+    cc = st.columns([1.2, 1])
+    cc[0].plotly_chart(fig, width="stretch", key=f"{key}_fig")
+    with cc[1]:
+        st.dataframe(summ.round(4), hide_index=True, width="stretch")
+        if tests:
+            st.dataframe(pd.DataFrame(tests).round(4), hide_index=True, width="stretch")
+        else:
+            st.caption("Not enough animals for a test (need at least 2 per group, or 3 in a single group).")
+        st.caption("Bars: mean ± SEM; dots: each " + ("animal" if by_animal else "recording") + ". Two groups: "
+                   "Welch's t-test (does not assume equal variances) and Mann-Whitney U (no normality assumption). "
+                   "Three or more: one-way ANOVA and Kruskal-Wallis, then pairwise Welch t-tests with Holm "
+                   "correction. One group: tested against 0. With few animals, report the dots, not just p.")
+
+
+# =============================================================================
+# QUANTIFY GROUPS IN TIME WINDOWS
+# =============================================================================
+
+def _quantify_view(members, norm, base_min, bl_end, alignment, ref, sig_label, h):
+    """Mean / AUC / peak of each recording's (normalised) signal in a window of the shared time axis,
+    optionally minus a second window, compared between groups (animals as the unit)."""
+    st.caption("Choose a window on the graph's time axis (the same moment for every recording, as lined up "
+               "above). Optionally a second window: the measure is then window A minus window B, e.g. after food "
+               "minus before food.")
+    c = st.columns(5)
+    a0 = c[0].text_input("Window A from", key="grp_win_a0", placeholder="1:00:00 or 3:00 PM")
+    a1 = c[1].text_input("Window A to", key="grp_win_a1", placeholder="2:00:00 or 4:00 PM")
+    b0 = c[2].text_input("Window B from (optional)", key="grp_win_b0", placeholder="0:00:00")
+    b1 = c[3].text_input("Window B to (optional)", key="grp_win_b1", placeholder="1:00:00")
+    stat_kind = c[4].selectbox("Measure", ["Mean", "Area (per hour)", "Maximum", "Minimum"], key="grp_win_kind",
+                               help="Area per hour = mean × hours, i.e. the area under the curve, so windows of "
+                                    "different length compare fairly when you keep the length fixed.")
+    A = (_parse_axis(a0, alignment, ref), _parse_axis(a1, alignment, ref))
+    B = (_parse_axis(b0, alignment, ref), _parse_axis(b1, alignment, ref)) if (b0 or b1) else None
+    if None in A:
+        st.info("Type window A (in the units of the x axis: clock time with AM/PM when lined up by clock or time of "
+                "day, otherwise H:MM:SS).")
+        return
+    if B is not None and None in B:
+        st.warning("Window B not understood; it is ignored.")
+        B = None
+
+    def measure(x, y, w):
+        lo, hi = sorted(w)
+        k = (x >= lo) & (x <= hi) & np.isfinite(y)
+        if k.sum() < 2:
+            return np.nan, 0.0
+        v = y[k]
+        cover = float(x[k].max() - x[k].min()) / max(hi - lo, 1e-9)
+        if stat_kind == "Mean":
+            return float(v.mean()), cover
+        if stat_kind == "Area (per hour)":
+            return float(np.trapezoid(v, x[k]) / 3600.0) if hasattr(np, "trapezoid") else \
+                float(np.trapz(v, x[k]) / 3600.0), cover
+        return float(v.max() if stat_kind == "Maximum" else v.min()), cover
+
+    rows = []
+    for m in members:
+        if m["t"] is None:
+            continue
+        off = ga.align_offset(m, alignment, ref)
+        if off is None:
+            continue
+        y = _normalised(m, norm, base_min, bl_end, alignment, ref)
+        x = m["t"] + off
+        va, ca = measure(x, y, A)
+        row = {"group": m["group"], "animal": m["animal"] or "", "recording": m["name"],
+               f"A: {stat_kind.lower()}": va, "A covered (%)": 100 * ca}
+        if B is not None:
+            vb, cb = measure(x, y, B)
+            row.update({f"B: {stat_kind.lower()}": vb, "B covered (%)": 100 * cb, "A − B": va - vb})
+        rows.append(row)
+    if not rows:
+        st.info("No recording covers the window.")
+        return
+    tab = pd.DataFrame(rows)
+    st.dataframe(tab.round(4), hide_index=True, width="stretch")
+    if (tab["A covered (%)"] < 90).any():
+        st.caption(":orange[Some recordings cover less than 90 % of window A (they started later or ended "
+                   "earlier); their value is over the part they cover.]")
+    _group_compare_block(tab, "grp_win_cmp", h, default_metric="A − B" if B is not None else f"A: {stat_kind.lower()}")
+    st.caption(f"Signal: {sig_label}, normalised as chosen above ('{norm}').")
+    st.download_button("Download (CSV)", tab.to_csv(index=False).encode(), "group_windows.csv", "text/csv",
+                       key="grp_win_dl")
+
+
+# =============================================================================
+# AVERAGE RESPONSE ± SEM (Douglass et al. 2025, Cell Metab.)
+# =============================================================================
+
+RESP_PRESETS = {
+    "Meals (Douglass 2025): renormalise to 200 s before; −100…−50 s vs 0…50 s": ((-200.0, 0.0), (-100.0, -50.0),
+                                                                                (0.0, 50.0), 300.0, 600.0),
+    "Bouts / pellets (Douglass 2025): renormalise to 20 s before; −40…−20 s vs 0…20 s": ((-20.0, 0.0), (-40.0, -20.0),
+                                                                                       (0.0, 20.0), 120.0, 120.0),
+    "Pellet delivered (Neuron 2025): 3 min before vs 3 min after": ((-180.0, 0.0), (-180.0, 0.0), (0.0, 180.0),
+                                                                     300.0, 300.0),
+    "Custom": None,
+}
+
+
+def _avg_response_view(members, norm, base_min, bl_end, alignment, ref, gap, minp, ev_labels, stat, sig_label,
+                       config, h):
+    import longitudinal as lg
+    c = st.columns([1.3, 2.6, 1.0])
+    kind = c[0].selectbox("Line up on", lg.EVENT_KINDS, key="grp_ar_kind",
+                          help="Meal start / end use the meal definition under More settings. Isolated pellets: "
+                               "pellets with no other pellet in the seconds before them, so one pellet's baseline is "
+                               "not the previous pellet's response.")
+    preset = c[1].selectbox("Windows", list(RESP_PRESETS), key="grp_ar_preset")
+    iso = c[2].number_input("Isolation (s)", 5.0, 3600.0, 45.0, 5.0, key="grp_ar_iso",
+                            disabled=kind != "Isolated pellets")
+    label = None
+    if kind == "Marked event":
+        if not ev_labels:
+            st.info("No events are marked. Add them under Events above (e.g. 'Food in' at a time).")
+            return
+        label = st.selectbox("Event", ev_labels, key="grp_ar_label")
+    if RESP_PRESETS[preset] is None:
+        cc = st.columns(5)
+        def _pair(col, lab, d, k):
+            try:
+                v = tuple(float(x) for x in col.text_input(lab, d, key=k).split(","))
+                assert len(v) == 2 and v[0] < v[1]
+                return v
+            except Exception:
+                col.caption(":red[use two numbers, e.g. -100, -50]")
+                return tuple(float(x) for x in d.split(","))
+        renorm = _pair(cc[0], "Renormalise to (s)", "-200, 0", "grp_ar_rn")
+        base = _pair(cc[1], "Before (s)", "-100, -50", "grp_ar_b")
+        resp = _pair(cc[2], "After (s)", "0, 50", "grp_ar_r")
+        pre = cc[3].number_input("Show before (s)", 10.0, 7200.0, 300.0, 10.0, key="grp_ar_pre")
+        post = cc[4].number_input("Show after (s)", 10.0, 7200.0, 600.0, 10.0, key="grp_ar_post")
+    else:
+        renorm, base, resp, pre, post = RESP_PRESETS[preset]
+        pre = max(pre, -min(renorm[0], base[0]) + 10)
+        post = max(post, resp[1] + 10)
+    R = []
+    for m in members:
+        if m["t"] is None:
+            continue
+        on = lg.event_onsets(m, kind, gap, minp, iso, label)
+        if not on.size:
+            continue
+        a, b = ga.window_of(m)
+        on = on[(on >= a) & (on <= b)]
+        y = _normalised(m, norm, base_min, bl_end, alignment, ref)
+        dt = max(float(np.median(np.diff(m["t"]))), (pre + post) / 1500.0)
+        r = lg.event_response(m["t"], y, on, pre, post, renorm, base, resp, dt=dt)
+        if r["n"]:
+            R.append(dict(r, name=m["name"], animal=m["animal"] or m["name"], group=m["group"]))
+    if not R:
+        st.info("No events with a full window inside the recordings (check the FED3 animal for each recording, or "
+                "shorten the windows).")
+        return
+    # one curve per animal (several recordings of one animal averaged), then groups
+    by_an = {}
+    for r in R:
+        by_an.setdefault((r["group"], r["animal"]), []).append(r)
+    tax = R[0]["tax"]
+    groups = list(dict.fromkeys(g for g, _ in by_an))
+    fig = make_subplots(rows=1, cols=2, column_widths=[0.66, 0.34], horizontal_spacing=0.1,
+                        subplot_titles=(f"Average around '{kind.lower()}' ({stat})",
+                                        "Before vs after, each animal"))
+    fig.add_vrect(x0=base[0], x1=base[1], fillcolor="rgba(100,116,139,0.15)", line_width=0, layer="below",
+                  row=1, col=1)
+    fig.add_vrect(x0=resp[0], x1=resp[1], fillcolor="rgba(37,99,235,0.12)", line_width=0, layer="below",
+                  row=1, col=1)
+    rows = []
+    for gi, g in enumerate(groups):
+        col = PALETTE[gi % len(PALETTE)]
+        curves, pres, posts = [], [], []
+        for (gg, an), lst in by_an.items():
+            if gg != g:
+                continue
+            w = np.array([r["n"] for r in lst], float)
+            cur = np.nansum([r["curve"] * r["n"] for r in lst], axis=0) / w.sum()
+            pr = float(np.nansum([r["pre"] * r["n"] for r in lst]) / w.sum())
+            po = float(np.nansum([r["post"] * r["n"] for r in lst]) / w.sum())
+            curves.append(cur)
+            pres.append(pr)
+            posts.append(po)
+            rows.append({"group": g, "animal": an, "recording": ", ".join(r["name"] for r in lst),
+                         "events": int(w.sum()), "before (mean)": pr, "after (mean)": po, "change (after − before)":
+                         po - pr})
+            fig.add_trace(go.Scatter(x=[0, 1], y=[pr, po], mode="lines+markers", line=dict(color=col, width=1.2),
+                                     marker=dict(size=7), opacity=0.7, showlegend=False, legendgroup=g,
+                                     hovertemplate=f"{an}: %{{y:.3g}}<extra></extra>"), row=1, col=2)
+        M = np.vstack(curves)
+        gc, glo, ghi, n = ga.group_stat(M, stat)
+        okb = np.isfinite(glo) & np.isfinite(ghi)
+        if okb.any() and M.shape[0] > 1:
+            fig.add_trace(go.Scatter(x=np.r_[tax[okb], tax[okb][::-1]], y=np.r_[ghi[okb], glo[okb][::-1]],
+                                     fill="toself", fillcolor=_rgba(col, 0.22), line_width=0, hoverinfo="skip",
+                                     showlegend=False, legendgroup=g), row=1, col=1)
+        fig.add_trace(go.Scatter(x=tax, y=gc, mode="lines", line=dict(color=col, width=2.4), legendgroup=g,
+                                 name=f"{g} (n = {M.shape[0]} animals)"), row=1, col=1)
+        mp, mq = np.mean(pres), np.mean(posts)
+        sp = np.std(pres, ddof=1) / np.sqrt(len(pres)) if len(pres) > 1 else 0
+        sq = np.std(posts, ddof=1) / np.sqrt(len(posts)) if len(posts) > 1 else 0
+        fig.add_trace(go.Scatter(x=[0, 1], y=[mp, mq], mode="lines+markers", showlegend=False, legendgroup=g,
+                                 line=dict(color=col, width=3.5), marker=dict(size=12, symbol="square"),
+                                 error_y=dict(type="data", array=[sp, sq], color=col, thickness=2, width=8)),
+                      row=1, col=2)
+    fig.add_vline(x=0, line=dict(color="#111827", width=1.2, dash="dot"), row=1, col=1)
+    fig.add_hline(y=0, line=dict(color="#94a3b8", width=1), row=1, col=1)
+    fig.update_xaxes(title_text=f"seconds from {kind.lower()}", row=1, col=1)
+    fig.update_xaxes(tickvals=[0, 1], ticktext=[f"before<br>{base[0]:g}…{base[1]:g} s",
+                                                f"after<br>{resp[0]:g}…{resp[1]:g} s"], range=[-0.35, 1.35],
+                     row=1, col=2)
+    fig.update_yaxes(title_text=f"{sig_label}, minus the {abs(renorm[0]):g} s before", row=1, col=1)
+    fig.update_layout(template="plotly_white", height=int(470 * h), margin=dict(l=70, r=20, t=60, b=70),
+                      legend=dict(orientation="h", yanchor="bottom", y=1.08, x=0), hovermode="closest",
+                      font=dict(color="#111827"))
+    fig.update_annotations(font=dict(size=13))
+    st.plotly_chart(fig, width="stretch", config=config, key="grp_ar_fig")
+    tab = pd.DataFrame(rows)
+    from scipy import stats as ss
+    lines = []
+    for g in groups:
+        sub = tab[tab["group"] == g]
+        d = sub["change (after − before)"].to_numpy(float)
+        txt = f"**{g}**: change {np.mean(d):+.3g} ± {np.std(d, ddof=1) / np.sqrt(d.size):.2g} (mean ± SEM, " \
+              f"n = {d.size} animals)" if d.size > 1 else f"**{g}**: change {d[0]:+.3g} (1 animal)"
+        if d.size >= 3:
+            txt += f"; paired t-test before vs after p = {ss.ttest_rel(sub['after (mean)'], sub['before (mean)']).pvalue:.3g}"
+            if np.any(d != 0):
+                txt += f", Wilcoxon p = {ss.wilcoxon(d).pvalue:.3g}"
+        lines.append(txt)
+    st.markdown("  \n".join(lines))
+    st.dataframe(tab.round(4), hide_index=True, width="stretch")
+    if len(groups) > 1:
+        _group_compare_block(tab, "grp_ar_cmp", h, default_metric="change (after − before)",
+                             title="Compare the change between groups")
+    th.explain("How to read this graph (simple)",
+               "**Left:** what the signal does, on average, around the moment you lined up on (0 = the meal, pellet "
+               "or event). Each animal's events are averaged first, then the animals; the line is the group mean and "
+               "the band its spread (SEM: how sure we are of the mean). The curve starts near 0 because every event is "
+               "shifted so the seconds just before it are 0. A curve that goes **down** after 0 means the signal "
+               "**drops** at that moment; **up** means it rises.\n\n"
+               "**Right:** for each animal, the average level in the grey window (before) and in the blue window "
+               "(after), joined by a line; the thick line is the group mean ± SEM. If almost every line slopes the "
+               "same way, the change is consistent across animals.")
+    th.explain("How to read this graph (detail)",
+               f"Method of Douglass et al. 2025 (Cell Metabolism 37:708): every event trace is renormalised by "
+               f"subtracting its own mean over {renorm[0]:g}…{renorm[1]:g} s, so slow drifts between events do not "
+               f"matter. The **change** of an event is mean({resp[0]:g}…{resp[1]:g} s) − mean({base[0]:g}…"
+               f"{base[1]:g} s). Each animal's events are averaged, so every animal counts once (n = animals, not "
+               f"events); the group trace is {stat}. Before vs after is tested with a paired t-test and Wilcoxon "
+               "signed-rank across animals; between groups with Welch's t / Mann-Whitney (2 groups) or ANOVA / "
+               "Kruskal-Wallis. The pre-event window starts before 0 on purpose: AgRP activity falls 10-60 s "
+               "*before* eating starts (sensory cue), so a window right before 0 would already contain part of the "
+               "response. Units: the signal chosen above, normalised as chosen above ('" + norm + "').")
+    st.download_button("Download per-animal values (CSV)", tab.to_csv(index=False).encode(),
+                       "average_response_per_animal.csv", "text/csv", key="grp_ar_dl")
+
+
+# =============================================================================
+# LIGHTS ON / OFF TRANSITIONS (group)
+# =============================================================================
+
+def _lights_view(members, stat, sig_label, config, h):
+    import baseline as bl
+    c = st.columns([1.3, 0.9, 0.9, 0.9, 1.3])
+    which = c[0].radio("Transition", ["Lights off", "Lights on"], horizontal=True, key="grp_lt")
+    pre = c[1].number_input("Baseline: min before", 1.0, 720.0, 30.0, 5.0, key="grp_lt_pre")
+    post = c[2].number_input("Show: min after", 1.0, 720.0, 120.0, 10.0, key="grp_lt_post")
+    win = c[3].number_input("Measure: first … min", 1.0, 720.0, 60.0, 5.0, key="grp_lt_win")
+    unit = c[4].radio("As", ["% change", "z (baseline SD)"], horizontal=True, key="grp_lt_unit",
+                      help="% change needs dF/F as the signal (it is the change of the corrected fluorescence "
+                           "from the baseline level). For other signals use z.")
+    hour = gt.LIGHTS_OFF_H if which == "Lights off" else gt.LIGHTS_ON_H
+    use_z = unit.startswith("z")
+    rows, by_an, grid = [], {}, None
+    for m in members:
+        if m["t"] is None or m["cs"] is None:
+            continue
+        if not use_z and not m.get("dff_percent"):
+            continue
+        tr = bl.light_transitions(m["cs"], float(np.nanmin(m["t"])), float(np.nanmax(m["t"])), hour)
+        R = bl.transition_responses(m["t"], m["y"], tr, pre * 60, post * 60, win * 60, "z" if use_z else "pct",
+                                    smooth_s=60.0, n_grid=600)
+        if not R["rows"]:
+            continue
+        grid = R["x_min"]
+        an = m["animal"] or m["name"]
+        by_an.setdefault((m["group"], an), []).append(np.vstack(R["curves"]))
+        ch = [r[f"change, first {win * 60 / 60:g} min"] for r in R["rows"]]
+        rows.append({"group": m["group"], "animal": an, "recording": m["name"], "transitions": len(R["rows"]),
+                     f"change, first {win:g} min": float(np.nanmean(ch))})
+    if not rows:
+        st.info(f"No recording has a {which.lower()} ({gt.fmt_tod(hour)}) with {pre:g} min of data before it"
+                + ("" if use_z else " and dF/F as the signal (choose dF/F above, or show z)") + ". Lights times are "
+                "set in the sidebar (Graph display).")
+        return
+    fig = go.Figure()
+    fig.add_vrect(x0=-pre, x1=0, fillcolor="rgba(37,99,235,0.12)", line_width=0, layer="below")
+    fig.add_vrect(x0=0, x1=win, fillcolor="rgba(245,158,11,0.13)", line_width=0, layer="below")
+    groups = list(dict.fromkeys(g for g, _ in by_an))
+    for gi, g in enumerate(groups):
+        col = PALETTE[gi % len(PALETTE)]
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            M = np.vstack([np.nanmean(np.vstack(v), axis=0) for (gg, _), v in by_an.items() if gg == g])
+        gc, glo, ghi, _n = ga.group_stat(M, stat)
+        okb = np.isfinite(glo) & np.isfinite(ghi)
+        if okb.any() and M.shape[0] > 1:
+            fig.add_trace(go.Scatter(x=np.r_[grid[okb], grid[okb][::-1]], y=np.r_[ghi[okb], glo[okb][::-1]],
+                                     fill="toself", fillcolor=_rgba(col, 0.22), line_width=0, hoverinfo="skip",
+                                     showlegend=False))
+        fig.add_trace(go.Scatter(x=grid, y=gc, mode="lines", line=dict(color=col, width=2.4),
+                                 name=f"{g} (n = {M.shape[0]} animals)"))
+    fig.add_vline(x=0, line=dict(color="#111827", width=1.3, dash="dot"))
+    fig.update_layout(template="plotly_white", height=int(440 * h), margin=dict(l=70, r=20, t=40, b=60),
+                      xaxis_title=f"minutes from {which.lower()} ({gt.fmt_tod(hour)})",
+                      yaxis_title="z (baseline SD)" if use_z else "% change from the baseline",
+                      legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0), font=dict(color="#111827"))
+    st.plotly_chart(fig, width="stretch", config=config, key="grp_lt_fig")
+    tab = pd.DataFrame(rows)
+    st.dataframe(tab.round(4), hide_index=True, width="stretch")
+    _group_compare_block(tab, "grp_lt_cmp", h, default_metric=f"change, first {win:g} min")
+    th.explain("How this is calculated",
+               f"Every {which.lower()} in every recording is cut from {pre:g} min before to {post:g} min after and "
+               f"normalised to its own {pre:g} min before (blue). An animal's days are averaged first, then the "
+               f"animals ({stat}). Change = mean over the first {win:g} min after the lights change (amber) minus "
+               "the baseline (0). Light changes come from the sidebar (Graph display).")
+
+
+# =============================================================================
+# DAILY RHYTHM (ZT, 1-h bins, cosinor)
+# =============================================================================
+
+def _rhythm_view(members, norm, base_min, bl_end, alignment, ref, lights_on, stat, sig_label, config, h,
+                 lights_off=None):
+    import longitudinal as lg
+    lon = lights_on if lights_on is not None else gt.LIGHTS_ON_H
+    rows, prof = [], {}
+    for m in members:
+        if m["t"] is None or m["cs"] is None:
+            continue
+        y = _normalised(m, norm, base_min, bl_end, alignment, ref)
+        means, counts = lg.hourly_profile(m["t"], y, m["cs"], lon)
+        hours_cov = int((counts > 0).sum())
+        cz = lg.cosinor(np.arange(24) + 0.5, means)
+        an = m["animal"] or m["name"]
+        prof.setdefault((m["group"], an), []).append(means)
+        rows.append({"group": m["group"], "animal": an, "recording": m["name"], "hours of the cycle covered":
+                     hours_cov, "mesor": cz["mesor"], "amplitude": cz["amplitude"], "peak (ZT h)": cz["acrophase"],
+                     "R²": cz["r2"], "rhythm p": cz["p"]})
+    if not rows:
+        st.info("Needs recordings with clock time.")
+        return
+    tab = pd.DataFrame(rows)
+    if (tab["hours of the cycle covered"] < 24).any():
+        st.warning("Some recordings do not cover all 24 hours of the cycle; their missing hours are blank, and a "
+                   "cosinor fitted to part of a day is unreliable (judge it from the graph, not the numbers).")
+    fig = go.Figure()
+    zt = np.arange(24) + 0.5
+    dark_from = ((lights_off if lights_off is not None else gt.LIGHTS_OFF_H) - lon) % 24       # dark phase on the ZT axis (lights on = ZT 0)
+    fig.add_vrect(x0=dark_from, x1=24, fillcolor="rgba(17,24,39,0.08)", line_width=0, layer="below")
+    groups = list(dict.fromkeys(g for g, _ in prof))
+    for gi, g in enumerate(groups):
+        col = PALETTE[gi % len(PALETTE)]
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            M = np.vstack([np.nanmean(np.vstack(v), axis=0) for (gg, _), v in prof.items() if gg == g])
+        gc, glo, ghi, _n = ga.group_stat(M, stat)
+        fig.add_trace(go.Scatter(x=zt, y=gc, mode="lines+markers", name=f"{g} (n = {M.shape[0]})",
+                                 line=dict(color=col, width=2.4), marker=dict(size=6),
+                                 error_y=dict(type="data", symmetric=False, array=np.nan_to_num(ghi - gc),
+                                              arrayminus=np.nan_to_num(gc - glo), color=col, thickness=1.2, width=3)))
+        cz = lg.cosinor(np.tile(zt, M.shape[0]), M.ravel())
+        if np.isfinite(cz["amplitude"]):
+            hh = np.linspace(0, 24, 200)
+            fig.add_trace(go.Scatter(x=hh, y=cz["mesor"] + cz["amplitude"] * np.cos(2 * np.pi * (hh - cz["acrophase"])
+                                                                                     / 24), mode="lines",
+                                     line=dict(color=col, width=1.4, dash="dash"), showlegend=False,
+                                     hoverinfo="skip"))
+    fig.update_xaxes(range=[0, 24], tickvals=list(range(0, 25, 3)),
+                     ticktext=[f"ZT {v}<br><span style='color:#64748b'>{gt.fmt_tod((v + lon) % 24)}</span>"
+                               for v in range(0, 25, 3)], title_text="Zeitgeber time (ZT 0 = lights on) · clock time")
+    fig.update_layout(template="plotly_white", height=int(440 * h), margin=dict(l=70, r=20, t=40, b=80),
+                      yaxis_title=sig_label, legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0),
+                      font=dict(color="#111827"))
+    st.plotly_chart(fig, width="stretch", config=config, key="grp_rh_fig")
+    st.dataframe(tab.round(4), hide_index=True, width="stretch")
+    _group_compare_block(tab, "grp_rh_cmp", h, default_metric="peak (ZT h)" if len(groups) > 1 else "amplitude")
+    th.explain("How to read this graph",
+               "The signal averaged in 1-hour bins of the light-dark cycle (ZT 0 = lights on, ZT 12 = lights off; "
+               "dark phase shaded), over all days of each recording; animals averaged per group (error bars: "
+               f"{stat}). Dashed: a 24-h cosine fitted to the group (cosinor). Per animal: **mesor** = rhythm-adjusted "
+               "mean, **amplitude** = half the peak-to-trough difference, **peak (ZT h)** = acrophase, the time of the "
+               "fitted maximum, **R²** = share of the hourly variation the cosine explains, **p** = F-test against a "
+               "flat line. Same analysis as Douglass et al. 2025 (1-h bins, cosinor amplitude and acrophase). "
+               "Acrophase is a clock time, so comparing it between groups with a t-test is fine only when the peaks "
+               "do not straddle midnight of the ZT scale.")

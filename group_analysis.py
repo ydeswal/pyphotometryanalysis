@@ -9,7 +9,7 @@ tests all use the same numbers.
 
 Methods follow long-term photometry practice
 --------------------------------------------
-* Douglass et al. 2024, Cell Metabolism (pyPhotometry + Doric mini-cubes,
+* Douglass et al. 2025, Cell Metabolism (pyPhotometry + Doric mini-cubes,
   recordings up to a month): long traces smoothed with a 30-min running mean
   and shown in 1-h bins; group data as mean +/- SEM across mice on a ZT axis;
   double-plotted heatmaps; meals = bouts separated by >= 300 s; meal-aligned
@@ -60,7 +60,7 @@ METHOD_NOTES = {
     "As recorded": "No normalisation. Only meaningful for dF/F; raw volts differ between animals and set-ups.",
     "Scale 0–1 (1st–99th percentile)": "Each recording mapped to its own range. Useful to compare the timing of "
                                        "patterns, not their size.",
-    "Mean ± SEM": "Standard for group photometry and intake plots (e.g. Douglass et al. 2024, FED3 2021).",
+    "Mean ± SEM": "Standard for group photometry and intake plots (e.g. Douglass et al. 2025, FED3 2021).",
     "Mean ± 95% CI (bootstrap)": "Resamples animals with replacement (2,000 times). Makes no normality assumption; "
                                  "with 3-5 animals the interval is wide, which is honest.",
     "Median & IQR": "Robust to one unusual animal; better than the mean when n is small and one animal differs.",
@@ -677,3 +677,67 @@ def compare_groups(responses, g1, g2):
     u = ss.mannwhitneyu(y, x)
     return {"design": f"independent ({x.size} vs {y.size} animals)", "diff": float(y.mean() - x.mean()),
             "t_p": float(t.pvalue), "nonparam_p": float(u.pvalue), "nonparam": "Mann-Whitney U"}
+
+
+# =============================================================================
+# COMPARING GROUPS (one number per animal)
+# =============================================================================
+
+def per_animal_values(tab, metric, by_animal=True):
+    """One value per animal (mean of its recordings) or per recording, with its group."""
+    d = tab[["group", "animal", "recording", metric]].copy()
+    d[metric] = pd.to_numeric(d[metric], errors="coerce")
+    d = d[np.isfinite(d[metric].to_numpy(float))]
+    if by_animal:
+        d["unit"] = d["animal"].where(d["animal"].astype(str).str.len() > 0, d["recording"])
+        d = d.groupby(["group", "unit"], sort=False, as_index=False)[metric].mean()
+    else:
+        d = d.rename(columns={"recording": "unit"})[["group", "unit", metric]]
+    return d
+
+
+def compare_groups_values(d, metric):
+    """
+    Statistics for one value per unit (animal or recording) in each group.
+      1 group : one-sample t-test and Wilcoxon signed-rank against 0
+      2 groups: Welch's t-test and Mann-Whitney U
+      3+      : one-way ANOVA and Kruskal-Wallis, then pairwise Welch t-tests with Holm correction
+    Returns (summary DataFrame per group, list of test result dicts).
+    """
+    from scipy import stats as ss
+    groups = list(dict.fromkeys(d["group"]))
+    vals = {g: d.loc[d["group"] == g, metric].to_numpy(float) for g in groups}
+    summ = []
+    for g in groups:
+        v = vals[g]
+        summ.append({"group": g, "n": int(v.size), "mean": float(np.mean(v)) if v.size else np.nan,
+                     "SEM": float(np.std(v, ddof=1) / np.sqrt(v.size)) if v.size > 1 else np.nan,
+                     "median": float(np.median(v)) if v.size else np.nan})
+    tests = []
+    ok = [g for g in groups if vals[g].size >= 2]
+    if len(groups) == 1 and vals[groups[0]].size >= 3:
+        v = vals[groups[0]]
+        tests.append({"test": "one-sample t-test vs 0", "p": float(ss.ttest_1samp(v, 0.0).pvalue)})
+        if np.any(v != 0):
+            tests.append({"test": "Wilcoxon signed-rank vs 0", "p": float(ss.wilcoxon(v).pvalue)})
+    elif len(ok) == 2:
+        a, b = vals[ok[0]], vals[ok[1]]
+        tests.append({"test": f"Welch's t-test, {ok[0]} vs {ok[1]}",
+                      "p": float(ss.ttest_ind(a, b, equal_var=False).pvalue)})
+        tests.append({"test": f"Mann-Whitney U, {ok[0]} vs {ok[1]}",
+                      "p": float(ss.mannwhitneyu(a, b, alternative="two-sided").pvalue)})
+    elif len(ok) >= 3:
+        arr = [vals[g] for g in ok]
+        tests.append({"test": "one-way ANOVA", "p": float(ss.f_oneway(*arr).pvalue)})
+        tests.append({"test": "Kruskal-Wallis", "p": float(ss.kruskal(*arr).pvalue)})
+        pairs = [(ok[i], ok[j]) for i in range(len(ok)) for j in range(i + 1, len(ok))]
+        ps = [float(ss.ttest_ind(vals[x], vals[y], equal_var=False).pvalue) for x, y in pairs]
+        order = np.argsort(ps)
+        adj = np.empty(len(ps))
+        run = 0.0
+        for rank, k in enumerate(order):           # Holm step-down
+            run = max(run, min(1.0, (len(ps) - rank) * ps[k]))
+            adj[k] = run
+        for (x, y), p, pa in zip(pairs, ps, adj):
+            tests.append({"test": f"Welch's t, {x} vs {y} (Holm-corrected)", "p": float(pa), "p (uncorrected)": p})
+    return pd.DataFrame(summ), tests

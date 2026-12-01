@@ -1596,7 +1596,7 @@ TOOLS = [
         "comparison, and a data_check verdict per group. Use for any question about more than one animal.",
         {"signal": _SIG, "animals": {"type": "array", "items": {"type": "string"}},
          "groups": {"type": "array", "items": {"type": "string"}},
-         "max_gap_s": {"type": "number", "description": "meal gap, default 300 (Douglass et al. 2024)"},
+         "max_gap_s": {"type": "number", "description": "meal gap, default 300 (Douglass et al. 2025)"},
          "min_pellets": {"type": "integer", "description": "default 1"}}, []),
     _fn("meal_patterns", "Feeding pattern of every animal (pellets, grams, rate, meals, meal size and duration, "
         "inter-meal interval, satiety ratio, first-pellet latency) and group mean ± SEM.",

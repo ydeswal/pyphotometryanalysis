@@ -10,7 +10,8 @@ import zipfile
 # _reload_changed_modules() below.
 _PP_PRELOADED = {n for n in ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret",
                              "signal_check", "plexon", "intake", "baseline", "fed_view", "group_analysis",
-                             "longitudinal", "group_view", "baseline_view", "ai_chat") if n in sys.modules}
+                             "longitudinal", "group_view", "baseline_view", "recording_tools", "ai_chat")
+                 if n in sys.modules}
 import io
 import json
 
@@ -68,6 +69,7 @@ import signal_check as sc
 import plexon
 import intake
 import baseline_view
+import recording_tools
 
 
 def _reload_changed_modules():
@@ -85,7 +87,7 @@ def _reload_changed_modules():
     import os
     order = ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
              "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view",
-             "ai_chat")
+             "recording_tools", "ai_chat")
     stamps = sys.__dict__.setdefault("_pp_module_mtimes", {})
     changed = False
     for name in order:
@@ -258,14 +260,21 @@ def make_time_ticks(min_sec, max_sec, n=None):
 
 
 def apply_hms_xaxis(fig, df, rows=None):
-    """Elapsed-time x axis in s / min / h depending on length; HH:MM:SS on hover."""
+    """Time axis following the sidebar's "Time labels" choice: clock time and/or time into the
+    recording (s / min / h depending on length when there is no clock). HH:MM:SS on hover."""
     if "time_sec" not in df.columns or df.empty:
         return fig
     min_sec = float(np.nanmin(df["time_sec"]))
     max_sec = float(np.nanmax(df["time_sec"]))
-    tickvals, ticktext = make_time_ticks(min_sec, max_sec)
-    unit, _ = time_axis_unit(max_sec - min_sec)
-    title = f"Time ({unit})"
+    cs = gt.clock_start_of(df)
+    if cs is not None and gt.TIME_LABELS != "Recording time":
+        tickvals, ticktext = gt.axis_ticks(min_sec, max_sec, cs)
+        title = gt.axis_title_for(cs)
+        tickvals = list(tickvals) if tickvals is not None else []
+    else:
+        tickvals, ticktext = make_time_ticks(min_sec, max_sec)
+        unit, _ = time_axis_unit(max_sec - min_sec)
+        title = f"Time into recording ({unit})"
 
     if rows is None:
         fig.update_xaxes(title_text=title, tickmode="array", tickvals=tickvals,
@@ -1703,10 +1712,10 @@ def render_zscore_display_controls(base_key, duration_sec=None, clock_start=None
     with st.expander("Dark-cycle shading settings", expanded=False):
         if clock_start is not None:
             d1, d2 = st.columns(2)
-            off_t = d1.text_input("Lights off (dark starts)", "10:00 AM", key=f"{base_key}_z_dark_off_t",
+            off_t = d1.text_input("Lights off (dark starts)", gt.fmt_tod(gt.LIGHTS_OFF_H), key=f"{base_key}_z_dark_off_t",
                                   help="Clock time, e.g. 10:00 AM, 7:00 pm or 19:00. Default: reversed cycle, "
                                        "lights off 10 AM to 10 PM.")
-            on_t = d2.text_input("Lights on (dark ends)", "10:00 PM", key=f"{base_key}_z_dark_on_t",
+            on_t = d2.text_input("Lights on (dark ends)", gt.fmt_tod(gt.LIGHTS_ON_H), key=f"{base_key}_z_dark_on_t",
                                  help="Clock time, e.g. 10:00 PM")
             off_h, on_h = gt.parse_tod(off_t), gt.parse_tod(on_t)
             if off_h is None or on_h is None or off_h == on_h:
@@ -2231,6 +2240,21 @@ with st.sidebar:
             index=0,
             disabled=not focus_mode,
         )
+        gt.TIME_LABELS = st.selectbox(
+            "Time labels on graphs", gt.TIME_LABEL_OPTIONS, index=0, key="time_labels",
+            help="Clock + recording time: each tick shows the clock time and, below it in grey, the time into "
+                 "the recording. Applies to every time axis (one recording, Feeding, Group analysis). Files "
+                 "without a clock (Plexon) always show recording time.")
+        _lc = st.columns(2)
+        _off_txt = _lc[0].text_input("Lights off", "10:00 AM", key="lights_off_global",
+                                     help="Start of the dark phase (default reversed cycle: 10 AM).")
+        _on_txt = _lc[1].text_input("Lights on", "10:00 PM", key="lights_on_global",
+                                    help="End of the dark phase (default 10 PM).")
+        _off_h, _on_h = gt.parse_tod(_off_txt), gt.parse_tod(_on_txt)
+        if _off_h is None or _on_h is None or _off_h == _on_h:
+            st.error("Lights on/off not understood; using lights off 10 AM, on 10 PM.")
+            _off_h, _on_h = 10.0, 22.0
+        gt.LIGHTS_OFF_H, gt.LIGHTS_ON_H = float(_off_h), float(_on_h)
         show_event_labels = st.checkbox("Show event labels above graphs", value=True)
         show_hidden_region_shading = st.checkbox("Mark hidden regions with pale gray shading", value=True)
         st.caption("Mouse/trackpad scroll zoom is disabled. Use graph size/focus mode to view graphs larger.")
@@ -2699,7 +2723,9 @@ if run_clicked:
                     except Exception as e:
                         st.error(f"CSV analysis failed for {csv_path.name}")
                         st.code(str(e))
-        st.session_state["results"] = all_results
+        _new = {r["name"] for r in all_results}
+        st.session_state["results"] = all_results + [d for d in st.session_state.get("derived_results", [])
+                                                     if d["name"] not in _new]
 
 # =============================================================================
 # DISPLAY RESULTS
@@ -2952,7 +2978,8 @@ else:
                "lines change only what is drawn on this page, not the downloaded processed CSV.")
 
     display_mode = st.radio(
-        "Display", ["One recording at a time", "Side-by-side graphs", "Feeding (FED3)", "Group analysis"],
+        "Display", ["One recording at a time", "Side-by-side graphs", "Feeding (FED3)", "Group analysis",
+                    "Combine or cut recordings"],
         horizontal=True,
         key="display_mode",
         help=("Side-by-side: 2-6 graphs of your choice, from any recordings, next to each "
@@ -2979,6 +3006,9 @@ else:
         fed_view.render(results, FED_DATA, roi_name, _prepare_view, max_points=MAX_POINTS,
                         height_mult=height_mult, config=PLOTLY_CONFIG)
 
+    if display_mode == "Combine or cut recordings":
+        recording_tools.render(results, roi_name)
+
     if display_mode == "Group analysis":
         group_view.render(results, FED_DATA, roi_name, _prepare_view, max_points=MAX_POINTS,
                           height_mult=height_mult, config=PLOTLY_CONFIG)
@@ -3003,38 +3033,51 @@ else:
 
         # ---- optional: normalise to a baseline period chosen on the graph ----------------
         _bkey = f"bl{idx}_{safe_name(result['name'])}"
-        bl_cfg = baseline_view.controls(_bkey, float(_t_full.min()), float(_t_full.max()), rec_clock)
+        _base_df = apply_visual_exclusions(full_df, roi_name, visual_exclusions, mode=exclusion_mode_code)
+        _view_key = f"view_{idx}_{safe_name(result['name'])}"
+        if not focus_mode:
+            # One view at a time (st.tabs would build and send every graph on every rerun).
+            view = st.radio(
+                "View", ["Overview", "Baseline explorer", "Lights on/off", "Raw channels", "Main dFF",
+                         "Z-score sliding mean", "Z-score range analysis", "Data preview", "Settings", "Methods & math"],
+                horizontal=True, key=_view_key,
+                label_visibility="collapsed",
+            )
+        if st.session_state.get(_view_key) == "Baseline explorer":
+            bl_cfg = baseline_view.controls(_bkey, _base_df, roi_name, rec_clock)
+        else:
+            bl_cfg = baseline_view.current_cfg(_bkey, _base_df, rec_clock)
         rec_limits = manual_limits
         if bl_cfg["on"]:
-            _base_df = apply_visual_exclusions(full_df, roi_name, visual_exclusions, mode=exclusion_mode_code)
             _bl_stats = baseline_view.stats_for(_base_df, roi_name, bl_cfg)
             if _bl_stats is None or not _bl_stats.get("ok"):
-                st.warning("The baseline period has no data (it must lie inside the recording); the whole "
-                           "recording is used instead.")
+                st.warning("The chosen baseline has no data (it must lie inside the recording); the whole-recording "
+                           "normalisation is shown instead.")
                 bl_cfg["on"] = False
             elif not _bl_stats["sd"] > 0:
-                st.warning("The signal is flat during the baseline period (SD 0); choose another period.")
+                st.warning("The signal is flat during the chosen baseline (SD 0); choose another stretch.")
                 bl_cfg["on"] = False
             else:
                 view_df = baseline_view.apply(view_df, roi_name, bl_cfg, _bl_stats)
                 rec_limits = dict(manual_limits)
                 if not str(manual_z).strip() and f"{roi_name}_z_dFF" in view_df:
                     rec_limits["z_dFF"] = finite_limits(view_df[f"{roi_name}_z_dFF"])
-                if bl_cfg["dff_too"] and not str(manual_dff).strip() and f"{roi_name}_dFF_percent" in view_df:
+                if not str(manual_dff).strip() and f"{roi_name}_dFF_percent" in view_df:
                     rec_limits["dFF"] = finite_limits(view_df[f"{roi_name}_dFF_percent"])
-                with st.expander("Response after the baseline: peak, z and return to baseline", expanded=True):
-                    baseline_view.response_panel(_base_df, roi_name, bl_cfg, _bkey, rec_clock,
-                                                 height=int(430 * height_mult))
+                if st.session_state.get(_view_key) != "Baseline explorer":
+                    a_, b_ = bl_cfg["base"]
+                    st.caption(f"z and dF/F below are normalised to **your baseline** "
+                               f"({gt.fmt_hms(a_, 0)} → {gt.fmt_hms(b_, 0)}, blue band). Change or undo it in "
+                               "**Baseline explorer**.")
 
         def show(fig, kind):
-            baseline_view.shade(fig, bl_cfg)
+            if bl_cfg.get("on"):
+                baseline_view.shade(fig, bl_cfg)
             gt.chart_block(
                 fig, key=f"rec{idx}_{safe_name(result['name'])}_{safe_name(kind)}",
                 max_points=MAX_POINTS, clock_start=rec_clock, config=PLOTLY_CONFIG,
                 peaks=kind in ("Main dFF", "Z-score sliding mean", "Z-score range analysis"),
                 peak_default_on=False,
-                pick_key=baseline_view.pick_key(_bkey) if bl_cfg.get("wanted") else None,
-                pick_default=kind in ("Overview", "Main dFF"),
             )
 
         def render_chart(kind):
@@ -3166,13 +3209,27 @@ else:
         # point of every trace) on every rerun, even though only one is ever
         # visible; with a day-long recording that was ~80 MB per rerun and
         # the main reason the hosted app ran out of memory.
-        view = st.radio(
-            "View", ["Overview", "Raw channels", "Main dFF", "Z-score sliding mean",
-                     "Z-score range analysis", "Data preview", "Settings", "Methods & math"],
-            horizontal=True, key=f"view_{idx}_{safe_name(result['name'])}",
-            label_visibility="collapsed",
-        )
-        if view == "Data preview":
+        if view == "Baseline explorer":
+            baseline_view.explorer(_base_df, roi_name, bl_cfg, _bkey, rec_clock, height=int(430 * height_mult))
+            if bl_cfg.get("base") is not None:
+                st.markdown("##### Response against your baseline")
+                baseline_view.response_panel(_base_df, roi_name, bl_cfg, _bkey, rec_clock)
+            th.explain("How to use the baseline explorer",
+                       "1. **Drag** across the graph over the stretch that should be the baseline (e.g. the quiet "
+                       "minutes before an event, or the dip just before a peak). It turns blue.\n\n"
+                       "2. **Normalisation** switches what you see: *Whole recording* (as computed), *My baseline* "
+                       "(z against your stretch: 0 = its mean, 1 = its SD; dF/F as % change from it) or *Compare "
+                       "both* (stacked). Flip back and forth: the baseline stays chosen, and every other graph of "
+                       "this recording follows the same choice.\n\n"
+                       "3. To measure a peak against that baseline, switch *Dragging on the graph sets* to "
+                       "*Response window* and drag over the peak (amber). The numbers below update: % change, z, "
+                       "time to peak, τ (63 %) and return to baseline.\n\n"
+                       "A peak looks smaller on the whole-recording z-score because the peak itself and everything "
+                       "else in the recording enter the mean and SD; against a quiet baseline it is measured only "
+                       "against the noise of that baseline.")
+        elif view == "Lights on/off":
+            baseline_view.lights_panel(_base_df, roi_name, _bkey, rec_clock, height=int(460 * height_mult))
+        elif view == "Data preview":
             th.explain("About this preview", "Preview of the displayed data window. The downloadable CSV remains the full processed data.")
             st.dataframe(_preview_12h(view_df.head(500)), width="stretch", height=360)
             gt.download_button(

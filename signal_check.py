@@ -612,7 +612,7 @@ def recommend_smoothing(duration_s):
     a food-presentation drop). Rule used here: about 1/50 of the recording,
     rounded to 1, 2, 5, 10, 15 or 30 min, so the whole recording still has
     ~50 independent points, and never more than 30 min (the window used for
-    recordings of days to weeks by Douglass et al. 2024, Cell Metab).
+    recordings of days to weeks by Douglass et al. 2025, Cell Metab).
     """
     d = float(duration_s or 0)
     if not math.isfinite(d) or d <= 0:
@@ -629,7 +629,7 @@ def recommend_smoothing(duration_s):
     if not on:
         return False, win * 60.0, (f"Optional: the recording is {span}. A {win}-min sliding mean shows slow drift, "
                                    "but hides events shorter than a few minutes.")
-    why = "the Douglass et al. 2024 window for days-long recordings" if win == 30 else "≈ 1/50 of the recording"
+    why = "the Douglass et al. 2025 window for days-long recordings" if win == 30 else "≈ 1/50 of the recording"
     return True, win * 60.0, (f"On, {win} min ({why}): the recording is {span}, long enough that slow trends "
                               "matter. Turn it off to look at single events.")
 
@@ -639,4 +639,4 @@ SMOOTHING_HELP = (
     "rhythm, slow drug effects) and hides everything shorter than the window. Recommended: off for recordings under "
     "30 min and whenever you look at events lasting seconds (eating, food presentation, stimuli); for long "
     "recordings about 1/50 of the length (1 h → 1 min, 4 h → 5 min, 12 h → 15 min, ≥ 24 h → 30 min, as in "
-    "Douglass et al. 2024).")
+    "Douglass et al. 2025).")

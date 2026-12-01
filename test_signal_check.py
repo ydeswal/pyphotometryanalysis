@@ -91,7 +91,7 @@ print("\n=== sliding-mean recommendation ===")
 check("short recording: off", sc.recommend_smoothing(7 * 60)[0] is False)
 check("1 h: on, 1 min", sc.recommend_smoothing(3600)[:2] == (True, 60.0))
 check("4 h: 5 min", sc.recommend_smoothing(4 * 3600)[1] == 300.0)
-check("24 h and a week: 30 min (Douglass 2024)", sc.recommend_smoothing(86400)[1] == 1800.0
+check("24 h and a week: 30 min (Douglass 2025)", sc.recommend_smoothing(86400)[1] == 1800.0
       and sc.recommend_smoothing(7 * 86400)[1] == 1800.0)
 
 print("\n=== group alignment on events, % change ===")
