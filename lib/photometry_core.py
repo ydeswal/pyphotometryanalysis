@@ -115,6 +115,101 @@ def recording_info_notes(header, n_samples_read, fs):
     return notes, warns
 
 
+FRAGMENT_GAP_SEC = 60.0
+FRAGMENT_MAX_SEC = 600.0
+
+
+def _fmt_local(unix, utc_offset):
+    if unix is None or not np.isfinite(unix):
+        return "?"
+    ts = pd.Timestamp(float(unix), unit="s") + pd.Timedelta(seconds=float(utc_offset or 0))
+    return _clock12(ts, ms=False, date=True)
+
+
+def clean_samples(frames, pc_t, fs, utc_offset=None):
+    """Which samples to keep. Drops empty (all-zero) samples that the acquisition program writes for
+    lost data, samples with impossible PC timestamps, and short pieces cut off from the main recording
+    by a long break (e.g. data written while stopping a recording that had frozen hours earlier).
+    -> (keep mask or None if every sample is kept, notes, warnings, info)"""
+    n = len(frames)
+    notes, warns = [], []
+    info = {"n_read": int(n), "n_empty": 0, "n_bad_time": 0, "dropped": [], "breaks": []}
+    if n == 0:
+        return None, notes, warns, info
+    empty = ~np.any(np.asarray(frames) != 0, axis=1)
+    info["n_empty"] = int(empty.sum())
+    valid = ~empty
+    if pc_t is not None:
+        t = np.asarray(pc_t, dtype=np.float64)
+        bad_t = ~np.isfinite(t) | (t < _UNIX_LO) | (t > _UNIX_HI)
+        info["n_bad_time"] = int((bad_t & valid).sum())
+        valid &= ~bad_t
+    if not valid.any():
+        return None, notes, ["Every sample in this file is empty; nothing could be read."], info
+    keep = valid.copy()
+    if pc_t is not None:
+        idx = np.flatnonzero(valid)
+        tv = t[idx]
+        d = np.diff(tv)
+        cut = np.flatnonzero((d > FRAGMENT_GAP_SEC) | (d < -1.0)) + 1
+        bounds = np.r_[0, cut, idx.size]
+        segs = []
+        for a, b in zip(bounds[:-1], bounds[1:]):
+            segs.append({"a": int(a), "b": int(b), "n": int(b - a), "t0": float(tv[a]), "t1": float(tv[b - 1])})
+        if len(segs) > 1:
+            main = max(range(len(segs)), key=lambda k: segs[k]["n"])
+            main_len = segs[main]["n"] / fs
+            for k, sg in enumerate(segs):
+                if k == main:
+                    continue
+                if sg["n"] / fs < min(FRAGMENT_MAX_SEC, 0.25 * main_len):
+                    keep[idx[sg["a"]:sg["b"]]] = False
+                    info["dropped"].append({"start_unix": sg["t0"], "end_unix": sg["t1"], "n": sg["n"]})
+            kept = [sg for sg in segs if keep[idx[sg["a"]]]]
+            for s1, s2 in zip(kept, kept[1:]):
+                if s2["t0"] - s1["t1"] > FRAGMENT_GAP_SEC:
+                    info["breaks"].append({"after_unix": s1["t1"], "resume_unix": s2["t0"],
+                                           "gap_sec": s2["t0"] - s1["t1"]})
+    if info["n_empty"] and pc_t is None:
+        last_real = int(np.flatnonzero(valid)[-1])
+        keep = np.zeros(n, bool)
+        keep[:last_real + 1] = True
+        keep &= valid
+    if keep.all():
+        return None, notes, warns, info
+    kept_idx = np.flatnonzero(keep)
+    info["lost_after_end"] = bool(kept_idx.size and info["n_empty"]
+                                  and np.flatnonzero(empty).min() > kept_idx[-1])
+    if pc_t is not None and kept_idx.size:
+        end_unix = float(t[kept_idx[-1]])
+        info["data_end_unix"] = end_unix
+        if info["dropped"]:
+            d0 = min(g["start_unix"] for g in info["dropped"])
+            d1 = max(g["end_unix"] for g in info["dropped"])
+            gap_h = (d0 - end_unix) / 3600
+            if gap_h > 0:
+                warns.append(
+                    f"The recording stopped at {_fmt_local(end_unix, utc_offset)}: no data came in for "
+                    f"{gap_h:.1f} h (the acquisition PC most likely went to sleep or the program froze). "
+                    f"The {max(1, round((d1 - d0) / 60))} min written when it was stopped ({_fmt_local(d0, utc_offset)} "
+                    f"to {_fmt_local(d1, utc_offset)}) are left out"
+                    + (f", together with {info['n_empty']:,} empty samples" if info["n_empty"] else "")
+                    + ". The analysis uses the recording up to the stop.")
+            else:
+                warns.append(f"{sum(g['n'] for g in info['dropped']):,} samples in short pieces cut off from the "
+                             "main recording (PC clock jumps around them) were left out.")
+    if info["n_empty"] and not info["dropped"]:
+        warns.append(f"{info['n_empty']:,} empty samples (all zeros; data the acquisition program lost) were left "
+                     "out" + (". The time axis shows the gap they leave." if pc_t is not None else "."))
+    if info["n_bad_time"]:
+        warns.append(f"{info['n_bad_time']:,} samples with impossible PC timestamps (corrupt data) were left out.")
+    for br in info["breaks"]:
+        warns.append(f"No data from {_fmt_local(br['after_unix'], utc_offset)} to "
+                     f"{_fmt_local(br['resume_unix'], utc_offset)} ({br['gap_sec'] / 60:.1f} min). The graphs leave "
+                     "this stretch empty.")
+    return keep, notes, warns, info
+
+
 def read_ppd(ppd_path, dtype=np.float32, keep_components=False,
              with_time=False, clock_source="auto") -> dict:
     """Read a pyPhotometry .ppd file into named signals."""
@@ -169,6 +264,11 @@ def read_ppd(ppd_path, dtype=np.float32, keep_components=False,
             "offsets": [0, 2 * wps], "itemsize": bps}), count=n_samples_file)
         frames = rec["w"]
         pc_t = rec["t"]
+        keep, c_notes, c_warns, clean_info = clean_samples(
+            frames, pc_t, fs, (header.get("pc_clock") or {}).get("utc_offset_s"))
+        if keep is not None:
+            frames = np.ascontiguousarray(frames[keep])
+            pc_t = np.ascontiguousarray(pc_t[keep])
         layout_note = (f"PC-timestamped samples: {bps} bytes each = {wps} data "
                        f"words + an 8-byte PC timestamp ({how}).")
     else:
@@ -183,6 +283,9 @@ def read_ppd(ppd_path, dtype=np.float32, keep_components=False,
                 "(acquisition was probably interrupted mid-write).")
         frames = raw[: n_samples_file * words_per_frame].reshape(-1, words_per_frame)
         layout_note = f"{words_per_frame} data words per sample, no PC timestamps."
+        keep, c_notes, c_warns, clean_info = clean_samples(frames, None, fs)
+        if keep is not None:
+            frames = np.ascontiguousarray(frames[keep])
 
     out = {
         "header": header,
@@ -242,9 +345,17 @@ def read_ppd(ppd_path, dtype=np.float32, keep_components=False,
         del raw
     del buf
 
-    info_notes, info_warns = recording_info_notes(header, n_samples, fs)
-    clock["warnings"] = read_warnings + info_warns + clock["warnings"]
-    clock["notes"] = info_notes + clock["notes"]
+    info_notes, info_warns = recording_info_notes(header, n_samples_file, fs)
+    if clean_info.get("dropped") or clean_info.get("lost_after_end"):
+        info_warns = [w for w in info_warns if not w.startswith("The acquisition program dropped")]
+        end_hdr = header.get("end_time")
+        clock["warnings"] = [w for w in clock["warnings"] if not w.startswith(("The header end_time", "The data end at"))]
+        if end_hdr:
+            c_notes.append(f"The header end_time ({_clock12(_parse_local(end_hdr), ms=False, date=True)}) is when "
+                           "the recording was stopped, after the data had already ended.")
+    clock["warnings"] = c_warns + read_warnings + info_warns + clock["warnings"]
+    clock["notes"] = c_notes + info_notes + clock["notes"]
+    clock["cleaning"] = clean_info
     out["clock"] = clock
     out["n_samples"] = n_samples
     out["duration_sec"] = clock["duration_sec"]
@@ -676,6 +787,13 @@ def _end_time_check(clock, header, start_hdr, fs, n_samples):
         chk["pc_stamp_last_sample"] = pc_pred.isoformat()
         chk["end_minus_pc_last_sample_sec"] = float((end_hdr - pc_pred).total_seconds())
     clock["end_time_check"] = chk
+    if lag > 120 and clock.get("has_pc_timestamps"):
+        clock["warnings"].append(
+            f"The data end at {_clock12(pred, ms=False, date=True)}, but the recording was only stopped at "
+            f"{_clock12(end_hdr, ms=False, date=True)}: no data came in for the last {lag / 3600:.1f} h (the "
+            "acquisition PC most likely went to sleep or the program froze). The analysis uses the data up to "
+            f"{_clock12(pred, ms=False)}.")
+        return
     if -0.5 <= lag <= 10:
         clock["notes"].append(
             f"Cross-check: the header end_time ({_clock12(end_hdr)}) "

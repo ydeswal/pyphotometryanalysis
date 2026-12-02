@@ -252,8 +252,17 @@ def shade(fig, cfg):
 
 
 def _thin(t, y, n=6000):
+    d = np.diff(t)
+    d = d[np.isfinite(d) & (d > 0)]
+    step = float(np.median(d)) if d.size else None
     idx = gt.minmax_indices(y, n)
-    return (t, y) if idx is None else (t[idx], y[idx])
+    if idx is not None:
+        t, y = t[idx], y[idx]
+    if step:
+        bucket = (float(np.nanmax(t)) - float(np.nanmin(t))) / max(1, n // 2)
+        pos = gt.gap_positions(t, step=max(50.0 * step, 4.0 * bucket if idx is not None else 0.0), factor=1.0)
+        t, y = gt.break_at([t, y], pos)
+    return t, y
 
 
 def relation(whole, custom):

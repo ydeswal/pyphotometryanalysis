@@ -1696,6 +1696,9 @@ def render_diagnostics(settings):
                 f"local time{' (cropped window)' if offset else ''}")
         except Exception:
             pass
+    for w in settings.get("warnings") or []:
+        if str(w).startswith(("The recording stopped at", "The data end at", "No data from")):
+            st.warning(w, icon="⏸️")
 
 
 def _note_items(settings):

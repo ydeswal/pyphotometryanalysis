@@ -406,6 +406,39 @@ def heatmap_arrays(x, z, max_cols=2000, decimals=4):
     return x.tolist(), zl
 
 
+def gap_positions(x, step=None, factor=50.0):
+    """Indices i where x[i+1] - x[i] is a real gap in the data (far longer than the usual step)."""
+    try:
+        x = np.asarray(x, dtype=float)
+    except (TypeError, ValueError):
+        return np.zeros(0, int)
+    if x.size < 3:
+        return np.zeros(0, int)
+    d = np.diff(x)
+    fin = d[np.isfinite(d) & (d > 0)]
+    if fin.size == 0:
+        return np.zeros(0, int)
+    base = float(step) if step else float(np.median(fin))
+    return np.flatnonzero(d > factor * base)
+
+
+def break_at(arrays, pos):
+    """Insert NaN after each index in pos, so lines are not drawn across gaps."""
+    if pos is None or len(pos) == 0:
+        return arrays
+    out = []
+    for a in arrays:
+        if a is None:
+            out.append(None)
+            continue
+        a = np.asarray(a)
+        fill = np.nan if a.dtype.kind in "fc" else None
+        if fill is None:
+            a = a.astype(object)
+        out.append(np.insert(a, np.asarray(pos) + 1, fill))
+    return out
+
+
 def lighten_figure(fig, max_points):
     """Decimate every long line trace in place. Marker-only traces (lick"""
     if not max_points:
@@ -419,20 +452,41 @@ def lighten_figure(fig, max_points):
         if tr.x is None or tr.y is None:
             continue
         n = len(tr.y)
-        if n <= max_points or len(tr.x) != n:
+        if len(tr.x) != n:
             continue
         try:
             yy = np.asarray(tr.y, dtype=float)
         except (TypeError, ValueError):
             continue
-        idx = minmax_indices(yy, max_points)
-        if idx is None:
-            continue
-        upd = {"x": np.asarray(tr.x)[idx], "y": yy[idx]}
+        try:
+            xx = np.asarray(tr.x, dtype=float)
+        except (TypeError, ValueError):
+            xx = None
+        d = np.diff(xx) if xx is not None and n > 2 else np.zeros(0)
+        d = d[np.isfinite(d) & (d > 0)]
+        step = float(np.median(d)) if d.size else None
+        extras = {}
         for attr in ("customdata", "text", "hovertext"):
             v = getattr(tr, attr)
             if v is not None and not isinstance(v, str) and len(v) == n:
-                upd[attr] = np.asarray(v)[idx]
+                extras[attr] = np.asarray(v)
+        x_out, y_out = np.asarray(tr.x), yy
+        if n > max_points:
+            idx = minmax_indices(yy, max_points)
+            if idx is not None:
+                x_out, y_out = x_out[idx], yy[idx]
+                extras = {k: v[idx] for k, v in extras.items()}
+        pos = np.zeros(0, int)
+        if step and xx is not None:
+            bucket = (float(np.nanmax(xx)) - float(np.nanmin(xx))) / max(1, max_points // 2)
+            thr = max(50.0 * step, 4.0 * bucket if n > max_points else 0.0)
+            pos = gap_positions(np.asarray(x_out, dtype=float), step=thr, factor=1.0)
+        if n <= max_points and len(pos) == 0:
+            continue
+        keys = list(extras)
+        arrs = break_at([x_out, y_out] + [extras[k] for k in keys], pos)
+        upd = {"x": arrs[0], "y": arrs[1]}
+        upd.update({k: arrs[2 + i] for i, k in enumerate(keys)})
         tr.update(upd)
     return fig
 
