@@ -24,6 +24,7 @@ _DARK = "rgba(15,23,42,0.055)"
 
 VIEWS = ["Combined (group mean)", "Each recording", "Heatmap", "Quantify groups (time windows)",
          "Average response ± SEM", "Lights on/off transitions", "Daily rhythm (ZT, cosinor)",
+         "Fluctuation & ultradian rhythm",
          "Actogram (days, double-plotted)", "Meals: size & timing", "Meal size vs response",
          "Event response & signal check", "Meal-aligned (group)", "Feeding pattern table"]
 RATIO = "465 ÷ 405 ratio (raw)"
@@ -1001,44 +1002,46 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
             a, b = ga.window_of(m)
             spans += [a + off, b + off]
     span = (max(spans) - min(spans)) if spans else 3600
-    g1 = st.columns([1.3, 1.0, 1.0, 1.4, 1.3])
-    dflt_bin = _default_bin(span)
-    bin_s = g1[0].select_slider("Bin", BIN_OPTS, value=dflt_bin, format_func=_bin_label,
-                                key=f"grp_binsec_{dflt_bin:g}",
-                                help="Each recording is averaged in bins of this width before the group "
-                                     "statistics; the default gives ~800 points across the graph.")
-    rec_on, rec_w, why = sc.recommend_smoothing(max(durations) if durations else span)
-    sm_on = g1[1].toggle("Sliding mean", value=rec_on, key=f"grp_sm_on_{int(rec_on)}",
-                         help=sc.SMOOTHING_HELP)
-    if max(durations or [span]) < 2 * 3600:
-        sm_min = g1[2].number_input("Window (s)", 0.5, 7200.0, float(rec_w), 1.0, key=f"grp_sm_ws_{rec_w:g}",
-                                    disabled=not sm_on, help="Recommended for this recording length: " + why) / 60.0
+    if view == "Fluctuation & ultradian rhythm":
+        bin_s, sm_on, k, fed_mode, show_each, min_n = _default_bin(span), False, 1, "Pellets per bin", False, 1
     else:
-        sm_min = g1[2].number_input("Window (min)", 0.05, 240.0, float(round(rec_w / 60.0, 2)), 0.25,
-                                    key=f"grp_sm_w_{rec_w:g}", disabled=not sm_on,
-                                    help="Recommended for this recording length: " + why)
-    fed_mode = g1[3].selectbox("Food shown as", ga.FED_MODES, key="grp_fedmode") \
-        if animals and view == "Combined (group mean)" else "Pellets per bin"
-    show_each = g1[4].checkbox("Show each animal faintly", True, key="grp_each") \
-        if view in ("Combined (group mean)", "Meal-aligned (group)") else False
-    min_n = 1
-    if view == "Combined (group mean)" and len(members) >= 3:
-        min_n = g1[4].number_input("Hide the mean where fewer animals have data than", 1, len(members),
-                                   min(3, len(members)), 1, key="grp_min_n",
-                                   help="Recordings of different lengths: at the end only one or two animals are "
-                                        "left, and their 'mean' is not a group mean.")
-    k = max(1, int(round(sm_min * 60.0 / bin_s))) if sm_on else 1
-    if sm_on and k <= 1:
-        st.caption(f"The sliding mean ({sm_min:g} min) is not longer than one bin ({_bin_label(bin_s)}), so it "
-                   "changes nothing; use a smaller bin or a longer window.")
-    notes = [ga.METHOD_NOTES.get(norm, ""), ga.METHOD_NOTES.get(stat, "")]
-    if view == "Combined (group mean)" and animals:
-        notes.append(ga.METHOD_NOTES.get(fed_mode, ""))
-    th.explain("What these settings do",
-               f"**Sliding mean** ({'on' if sm_on else 'off'}). Recommended for these recordings: {why}\n\n"
-               + sc.SMOOTHING_HELP + "\n\n" + f"**{norm}.** {notes[0]}\n\n**{stat}.** {notes[1]}"
-               + (f"\n\n**{fed_mode}.** {notes[2]}" if len(notes) > 2 and notes[2] else ""))
-
+        g1 = st.columns([1.3, 1.0, 1.0, 1.4, 1.3])
+        dflt_bin = _default_bin(span)
+        bin_s = g1[0].select_slider("Bin", BIN_OPTS, value=dflt_bin, format_func=_bin_label,
+                                    key=f"grp_binsec_{dflt_bin:g}",
+                                    help="Each recording is averaged in bins of this width before the group "
+                                         "statistics; the default gives ~800 points across the graph.")
+        rec_on, rec_w, why = sc.recommend_smoothing(max(durations) if durations else span)
+        sm_on = g1[1].toggle("Sliding mean", value=rec_on, key=f"grp_sm_on_{int(rec_on)}",
+                             help=sc.SMOOTHING_HELP)
+        if max(durations or [span]) < 2 * 3600:
+            sm_min = g1[2].number_input("Window (s)", 0.5, 7200.0, float(rec_w), 1.0, key=f"grp_sm_ws_{rec_w:g}",
+                                        disabled=not sm_on, help="Recommended for this recording length: " + why) / 60.0
+        else:
+            sm_min = g1[2].number_input("Window (min)", 0.05, 240.0, float(round(rec_w / 60.0, 2)), 0.25,
+                                        key=f"grp_sm_w_{rec_w:g}", disabled=not sm_on,
+                                        help="Recommended for this recording length: " + why)
+        fed_mode = g1[3].selectbox("Food shown as", ga.FED_MODES, key="grp_fedmode") \
+            if animals and view == "Combined (group mean)" else "Pellets per bin"
+        show_each = g1[4].checkbox("Show each animal faintly", True, key="grp_each") \
+            if view in ("Combined (group mean)", "Meal-aligned (group)") else False
+        min_n = 1
+        if view == "Combined (group mean)" and len(members) >= 3:
+            min_n = g1[4].number_input("Hide the mean where fewer animals have data than", 1, len(members),
+                                       min(3, len(members)), 1, key="grp_min_n",
+                                       help="Recordings of different lengths: at the end only one or two animals are "
+                                            "left, and their 'mean' is not a group mean.")
+        k = max(1, int(round(sm_min * 60.0 / bin_s))) if sm_on else 1
+        if sm_on and k <= 1:
+            st.caption(f"The sliding mean ({sm_min:g} min) is not longer than one bin ({_bin_label(bin_s)}), so it "
+                       "changes nothing; use a smaller bin or a longer window.")
+        notes = [ga.METHOD_NOTES.get(norm, ""), ga.METHOD_NOTES.get(stat, "")]
+        if view == "Combined (group mean)" and animals:
+            notes.append(ga.METHOD_NOTES.get(fed_mode, ""))
+        th.explain("What these settings do",
+                   f"**Sliding mean** ({'on' if sm_on else 'off'}). Recommended for these recordings: {why}\n\n"
+                   + sc.SMOOTHING_HELP + "\n\n" + f"**{norm}.** {notes[0]}\n\n**{stat}.** {notes[1]}"
+                   + (f"\n\n**{fed_mode}.** {notes[2]}" if len(notes) > 2 and notes[2] else ""))
     S = ga.signal_matrix(members, alignment, norm_shown, bin_s, k, base_min, ref, per_animal, baseline_end=bl_end)
     S_whole = None
     if bl_choose and bl_end is not None and bl_show == "Both on one graph":
@@ -1142,6 +1145,10 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
     elif view == "Daily rhythm (ZT, cosinor)":
         _rhythm_view(members, norm_shown, base_min, bl_end, alignment, ref, lights_on, stat, sig_label, config, h,
                      lights_off)
+
+    elif view == "Fluctuation & ultradian rhythm":
+        import fluct_view
+        fluct_view.render(members, norm_shown, base_min, bl_end, alignment, ref, stat, sig_label, config, h)
 
     elif view == "Actogram (days, double-plotted)":
         _actogram_view(members, norm, base_min, bl_end, alignment, ref, bin_s, lights_on, lights_off, sig_label,

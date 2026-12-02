@@ -38,8 +38,8 @@ def pct_change_dff(dff_percent, mean_percent):
     return ((1.0 + d / 100.0) / (1.0 + mean_percent / 100.0) - 1.0) * 100.0
 
 
-def smooth_by_time(t, y, sec):
-    """Centred running mean over `sec` seconds (NaN-aware); unchanged when sec <= 0."""
+def smooth_by_time(t, y, sec, trailing=False):
+    """Running mean over `sec` seconds, centred or past only (NaN-aware); unchanged when sec <= 0."""
     t = np.asarray(t, float)
     y = np.asarray(y, float)
     if sec is None or sec <= 0 or y.size < 3:
@@ -50,7 +50,7 @@ def smooth_by_time(t, y, sec):
         return y.copy()
     ok = np.isfinite(y)
     n = y.size
-    start = np.arange(n) - k // 2
+    start = np.arange(n) - (k - 1 if trailing else k // 2)
     brk = np.flatnonzero(np.diff(t) > 5.0 * dt) + 1
     seg = np.searchsorted(brk, np.arange(n), side="right")
     edges = np.r_[0, brk, n]

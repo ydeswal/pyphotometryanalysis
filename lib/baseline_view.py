@@ -300,7 +300,7 @@ def explorer(df, roi, cfg, key, clock_start=None, height=460):
                                        line=dict(color=colr, width=1.0 if sm > 0 else base_w),
                                        hovertemplate=name + ": %{y:.3g}<extra></extra>"))
         if sm > 0:
-            tt, vv = _thin(t, bl.smooth_by_time(t, yy, sm))
+            tt, vv = _thin(t, bl.smooth_by_time(t, yy, sm, gt.SM_TRAILING))
             lab = f"{name} · sliding mean"
             fig.add_trace(go.Scattergl(x=tt, y=vv, mode="lines", name=lab, line=dict(color=colr, width=2.6),
                                        hovertemplate=lab + ": %{y:.3g}<extra></extra>"))

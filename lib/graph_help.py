@@ -204,6 +204,73 @@ HELP = {
         read=["The line leaving the grey band = a change bigger than the baseline's normal noise."],
         careful="These are classic baseline z values: a quiet baseline makes them larger.",
         terms=["z", "baseline"]),
+    "fl_variability": dict(
+        what="How much each animal's signal moves around, in the light and in the dark phase.",
+        colours=["bar = group mean, error bar = ± SEM", "dots = animals (one colour per group)",
+                 "thin line = the same animal in the light and the dark"],
+        read=["Higher = the signal swings more. SD counts every value; the 95–5 range is the band holding the middle "
+              "90 % of values, so a single spike cannot set it.",
+              "Light ÷ dark above 1 = that animal fluctuates more in the light. Each animal is its own reference, so "
+              "differences in brightness between animals cancel out."],
+        careful="Computed on each animal's own trace ({sm:g}-min smoothing), not on the group average: animals that "
+                "peak at different times average out to a flat group line even when each one fluctuates a lot.",
+        terms=["SEM", "z"]),
+    "fl_peaks": dict(
+        what="The slow waves counted one by one: how often they come, how big they are and how regular.",
+        colours=["grey = the signal (30-s means)", "blue = smoothed ({sm:g} min); peaks are found on this line",
+                 "red ▲ = peak, blue ▼ = trough", "grey columns = dark phase",
+                 "bars, dots and lines below: as in Variability"],
+        read=["Check the triangles first: they should sit on the waves you see by eye. If they catch noise, raise the "
+              "threshold or the smoothing; if they miss waves, lower them.",
+              "Peaks per hour = how often. Peak-to-trough = how far a peak rises above the dips on both sides (the "
+              "median over all peaks). Interval CV = how regular: 0 = clockwork, about 0.5 or more = irregular."],
+        careful="A peak must rise {k:g} × the recording's SD above both neighbouring dips. Keep the same threshold "
+                "and smoothing for every animal and phase you compare.",
+        terms=["z"]),
+    "fl_spectrum": dict(
+        what="Which rhythm periods carry the fluctuation, and how much of it, per group and phase.",
+        colours=["line = group mean, band = ± SEM", "blue shaded column = the {b0:g}–{b1:g} h rhythm range"],
+        read=["A hump inside the blue column = a rhythm with that period; its position is the period, its area is "
+              "how much of the signal's variance that rhythm carries.",
+              "Rhythm power = that area (a wave of height A gives A²/2). Rhythm share = that area as a fraction of "
+              "all variance (0–1). Main period = where the hump peaks."],
+        careful="Needs uninterrupted stretches at least as long as the longest period ({b1:g} h); shorter stretches "
+                "are left out. The period axis is logarithmic. A main period sitting at the edge of the range "
+                "means there is no clear rhythm inside it.",
+        terms=[]),
+    "fl_acf": dict(
+        what="How strongly the signal repeats itself after a shift in time: the regularity of the rhythm.",
+        colours=["line = group mean autocorrelation, band = ± SEM", "blue shaded column = the rhythm range"],
+        read=["At shift 0 every signal matches itself (r = 1). A regular rhythm dips and then rises again at its "
+              "period; the height of that second rise is the rhythmicity index.",
+              "High index (e.g. above 0.3) = a regular rhythm; near 0 or below = bumps without a steady beat."],
+        careful="",
+        terms=[]),
+    "fl_wavelet": dict(
+        what="When, and at what period, the recording oscillates.",
+        colours=["colour = rhythm power at that moment and period (yellow strong, dark purple weak), as a multiple "
+                 "of the recording's overall variance", "white dashed lines = the {b0:g}–{b1:g} h rhythm range",
+                 "dotted white lines = start and end of each dark phase", "blank edges = cone of influence (too "
+                 "close to the start or end to measure)"],
+        read=["A yellow band running across the plot = a steady rhythm at that period. A band that appears only in "
+              "one phase = a rhythm that switches on with the lights."],
+        careful="",
+        terms=[]),
+    "fl_wavelet_day": dict(
+        what="The strength of the {b0:g}–{b1:g} h rhythm through the day, per group.",
+        colours=["line = group mean, band = ± SEM", "grey columns = dark phase"],
+        read=["Higher = stronger rhythm at that time of day. Compare when each group's rhythm rises and fades."],
+        careful="Each animal is averaged over its days in 30-min bins first.",
+        terms=["SEM"]),
+    "fl_stats": dict(
+        what="Statistics for any of the measures, with the animal as the unit.",
+        colours=["bar = group mean, error bar = ± SEM, dots = animals"],
+        read=["Two groups: Welch's t-test and Mann-Whitney U. Three or more: ANOVA and Kruskal-Wallis with pairwise "
+              "tests.",
+              "The light − dark table answers 'is the light-phase change bigger in one group?'. For two groups and "
+              "two phases this is exactly the group × phase interaction."],
+        careful="With few animals per group, report the dots and both tests, not just one p value.",
+        terms=["SEM", "n"]),
     "combine_preview": dict(
         what="A preview of the combined recording before anything is made.",
         colours=["each coloured bar = one recording, placed where it will end up",

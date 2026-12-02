@@ -11,7 +11,7 @@ if str(LIB) in sys.path:
 sys.path.insert(0, str(LIB))
 _PP_MODULES = ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
                "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view",
-               "graph_help", "recording_tools", "ai_chat", "ana", "session_io")
+               "graph_help", "recording_tools", "ai_chat", "ana", "session_io", "fluctuation", "fluct_view")
 for _n in _PP_MODULES:
     _m = sys.modules.get(_n)
     _f = getattr(_m, "__file__", None) if _m is not None else None
@@ -81,7 +81,7 @@ def _reload_changed_modules():
     import os
     order = ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
              "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view", "graph_help",
-             "recording_tools", "ai_chat", "session_io")
+             "recording_tools", "ai_chat", "session_io", "fluctuation", "fluct_view")
     stamps = sys.__dict__.setdefault("_pp_module_mtimes", {})
     changed = False
     for name in order:
@@ -1522,7 +1522,7 @@ def render_zscore_display_controls(base_key, duration_sec=None, clock_start=None
     with c3:
         z_centered_mean = st.checkbox(
             "Centered window",
-            value=True,
+            value=not gt.SM_TRAILING,
             key=f"{base_key}_z_centered_mean",
             help="Centered smoothing avoids shifting peaks left/right. Turn off for a trailing running mean.",
         )
@@ -2167,6 +2167,10 @@ with st.sidebar:
         gt.SM_WINDOW = _smc[1].text_input("Window", "Automatic", key="sm_window_global",
                                           help="H:MM:SS (e.g. 0:00:10 or 0:30:00), or Automatic (about 1/50 of "
                                                "the time shown, at most 30 min).")
+        gt.SM_TRAILING = st.radio("Sliding-mean window", gt.SM_ALIGN, index=0, key="sm_align_global",
+                                  help="Centred: each point is the mean of the window around it (peaks stay at their "
+                                       "true time). Past only: the mean of the window before it (never uses later "
+                                       "data, but changes show up half a window later).") == gt.SM_ALIGN[1]
         gt.SM_SHOW_SIGNAL = st.checkbox("Show the signal under the sliding mean", value=True, key="sm_sig_global")
         show_event_labels = st.checkbox("Show event labels above graphs", value=True)
         show_hidden_region_shading = st.checkbox("Mark hidden regions with pale gray shading", value=True)
