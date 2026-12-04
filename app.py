@@ -23,6 +23,7 @@ import session_io
 session_io.install()
 import io
 import json
+import re
 
 import numpy as np
 import pandas as pd
@@ -859,7 +860,7 @@ def make_zip_from_results(results, roi):
             name = safe_name(result["name"])
             df = result["df"]
             settings = result.get("settings", {})
-            z.writestr(f"{name}/processed_output.csv", df.to_csv(index=False))
+            z.writestr(f"{name}/processed_output.csv", gt.csv_bytes(df))
             z.writestr(f"{name}/analysis_settings.json", json.dumps(settings, indent=2))
             z.writestr(
                 f"{name}/README.txt",
@@ -1754,6 +1755,149 @@ def render_shared_notes(results):
 
 METHODS_DOC = LIB / "methods.md"
 
+PIPELINE_LABELS = ["Douglass et al. 2025 (paper, default)", "Robust isosbestic",
+                   "pyPhotometry / Akam & Walton (bleaching-corrected)"]
+PIPELINE_CODES = {"douglass2025": PIPELINE_LABELS[0], "robust2025": PIPELINE_LABELS[1],
+                  "pyphotometry": PIPELINE_LABELS[2]}
+PIPELINE_NAMES = {"douglass2025": "Douglass et al. 2025", "robust2025": "Robust isosbestic",
+                  "pyphotometry": "pyPhotometry (bleaching-corrected)"}
+
+
+def _settings_widgets_from_results(results):
+    """Widget values that reproduce how these results were processed (for analyses opened from a file)."""
+    s = next((r.get("settings") or {} for r in results
+              if (r.get("settings") or {}).get("pipeline") in PIPELINE_CODES), None)
+    if not s:
+        return {}
+    out = {"proc_pipeline": PIPELINE_CODES[s["pipeline"]]}
+    if s.get("fit_method") in ("ols", "irls"):
+        out["proc_fit"] = "IRLS robust fit (Huber)" if s["fit_method"] == "irls" else "OLS linear best fit (paper)"
+    if s.get("negative_slope_policy") in ("zero", "allow"):
+        out["proc_slope_guard"] = s["negative_slope_policy"] == "zero"
+    for k, w, f in (("median_kernel_samples", "proc_med_k", int), ("lowpass_hz", "proc_lp", float),
+                    ("f0_lowpass_hz", "proc_f0", float), ("signal_background", "proc_bg", float)):
+        if isinstance(s.get(k), (int, float)) and not isinstance(s.get(k), bool):
+            out[w] = f(s[k])
+    if isinstance(s.get("long_term_smooth_sec"), (int, float)):
+        out["proc_smooth"] = float(s["long_term_smooth_sec"]) / 60.0
+    return out
+
+
+def _control_subtracted(settings):
+    s = settings or {}
+    if s.get("control_used") is not None:
+        return bool(s["control_used"])
+    slope = s.get("fit_slope_used")
+    return isinstance(slope, (int, float)) and np.isfinite(slope) and slope != 0
+
+
+def _snapshot_signals(results, roi):
+    snap = {}
+    for r in results:
+        df = r.get("df")
+        col = f"{roi}_dFF"
+        if df is None or col not in df.columns:
+            continue
+        snap[r["name"]] = (df["time_sec"].to_numpy(float)[::5], df[col].to_numpy(float)[::5],
+                           (r.get("settings") or {}).get("pipeline"), _control_subtracted(r.get("settings")))
+    return snap
+
+
+def _change_report(prev, results, roi):
+    """How much the signals moved after a change of processing settings, in words."""
+    rs, dz, n, ctl_old, ctl_new, pipes_old, pipes_new = [], [], 0, 0, 0, set(), set()
+    for r in results:
+        old = prev.get(r["name"])
+        df = r.get("df")
+        if old is None or df is None or f"{roi}_dFF" not in df.columns:
+            continue
+        t_old, d_old, p_old, c_old = old
+        t_new, d_new = df["time_sec"].to_numpy(float)[::5], df[f"{roi}_dFF"].to_numpy(float)[::5]
+        m = min(len(t_old), len(t_new))
+        if m < 50 or np.nanmax(np.abs(t_old[:m] - t_new[:m])) > 1.0:
+            continue
+        a, b = d_old[:m], d_new[:m]
+        ok = np.isfinite(a) & np.isfinite(b)
+        if ok.sum() < 50 or np.std(a[ok]) == 0 or np.std(b[ok]) == 0:
+            continue
+        za, zb = (a[ok] - a[ok].mean()) / a[ok].std(), (b[ok] - b[ok].mean()) / b[ok].std()
+        rs.append(float(np.corrcoef(za, zb)[0, 1]))
+        dz.append(float(np.mean(np.abs(za - zb))))
+        n += 1
+        ctl_old += bool(c_old)
+        ctl_new += _control_subtracted(r.get("settings"))
+        pipes_old.add(PIPELINE_NAMES.get(p_old, str(p_old)))
+        pipes_new.add(PIPELINE_NAMES.get((r.get("settings") or {}).get("pipeline"), "?"))
+    if not n:
+        return None
+    txt = (f"Updated {n} recording(s): now <b>{', '.join(sorted(pipes_new))}</b> (before: {', '.join(sorted(pipes_old))}). "
+           f"The new dF/F follows the old one with r = {np.median(rs):.3f} (median); after z-scoring, points moved by "
+           f"{np.median(dz):.2f} SD on average (largest recording: {max(dz):.2f} SD).")
+    if np.median(dz) < 0.15:
+        txt += (" That is a small change, which is expected: the methods differ mainly in how the 405 control is "
+                f"used, and the 405 control was subtracted in {ctl_new} of {n} recording(s) now "
+                f"({ctl_old} before); where it is not subtracted (its fit was negative or it moved against the "
+                "signal), both methods start from the same 465 signal. Slow trends (bleaching) are "
+                "where they differ most; z-scored and event-aligned graphs remove most of that.")
+    return txt
+
+
+def reprocess_saved_results(results, roi, settings):
+    """Re-run processing on the saved signals of recordings whose original files are not loaded."""
+    out, done, failed = [], 0, []
+    for r in results:
+        df = r.get("df")
+        sc, uc = f"{roi}_sig_raw", f"{roi}_uv_raw"
+        if df is None or sc not in df.columns or uc not in df.columns:
+            out.append(r)
+            if df is not None:
+                failed.append(r["name"])
+            continue
+        try:
+            rr = pc.reprocess_saved(df["time_sec"].to_numpy(float), df[sc].to_numpy(float), df[uc].to_numpy(float),
+                                    settings, old_dff=df[f"{roi}_dFF"].to_numpy(float) if f"{roi}_dFF" in df else None,
+                                    old_z=df[f"{roi}_z_dFF"].to_numpy(float) if f"{roi}_z_dFF" in df else None)
+        except Exception:
+            out.append(r)
+            failed.append(r["name"])
+            continue
+        new = df.copy()
+        cols = {"uv_filt_10Hz_lowpass": "ctl_filt", "uv_filt": "ctl_filt", "sig_filt_10Hz_lowpass": "sig_filt",
+                "sig_filt": "sig_filt", "uv_fit": "ctl_fit", "deltaF": "deltaF", "F0_0p001Hz": "F0_trace",
+                "F0_trace": "F0_trace", "dFF": "dFF", "DF_F0": "dFF", "z_dFF": "z_dFF",
+                "dFF_30min_mean": "dFF_30min_mean", "z_dFF_30min_mean": "z_dFF_30min_mean"}
+        for suffix, k in cols.items():
+            if f"{roi}_{suffix}" in new.columns or suffix in ("dFF", "z_dFF", "deltaF"):
+                new[f"{roi}_{suffix}"] = rr[k]
+        new[f"{roi}_dFF_percent"] = 100.0 * rr["dFF"]
+        for side, raw in (("uv", uc), ("sig", sc)):
+            if f"{roi}_{side}_median_filtered" in new.columns:
+                new[f"{roi}_{side}_median_filtered"] = new[raw]
+        res = rr["res"]
+        fi, cfg = res["fit_info"], res["settings"]
+        st_new = dict(r.get("settings") or {})
+        keep_w = [w for w in (st_new.get("warnings") or [])
+                  if not any(k in str(w).lower() for k in pc.PROCESS_WORDS)]
+        st_new.update({k: cfg.get(k) for k in ("median_kernel_samples", "lowpass_hz", "fit_method",
+                                                 "negative_slope_policy", "f0_lowpass_hz", "long_term_smooth_sec",
+                                                 "signal_background", "control_background") if k in cfg})
+        st_new.update({"pipeline": res["pipeline_used"], "fit_slope_used": res["slope"],
+                       "fit_intercept_used": res["intercept"], "fit_slope_unconstrained": fi.get("raw_slope"),
+                       "fit_slope_clamped": fi.get("slope_clamped"), "control_used": fi.get("control_used"),
+                       "control_agreement_r": fi.get("control_agreement_r"),
+                       "baseline_method": fi.get("baseline_method"), "fit_R2": fi.get("r2"),
+                       "pearson_r_405_vs_465": fi.get("pearson_r_405_465"), "F0_median_volts": res.get("F0"),
+                       "warnings": keep_w + list(res.get("warnings") or []),
+                       "reprocessed_from": (f"the saved {rr['fs']:.3g}-samples/s signals (original file not loaded); "
+                                            "no median filter, z-scores scaled like the full-rate originals")})
+        nr = dict(r)
+        nr["df"], nr["settings"] = new, st_new
+        out.append(nr)
+        done += 1
+    return out, done, failed
+
+
+
 
 def render_methods_doc(key):
     if METHODS_DOC.exists():
@@ -1788,6 +1932,11 @@ def _open_analysis(source, label):
         with st.spinner(f"Opening {label}..."):
             loaded = session_io.load(source)
             session_io.apply(st.session_state, loaded)
+            st.session_state["_pp_restore_widgets"].update(
+                _settings_widgets_from_results(loaded["results"] + loaded["derived"]))
+            for _k in ("_proc_sig_run", "_proc_note", "_fl_cache"):
+                st.session_state.pop(_k, None)
+            st.session_state["_res_gen"] = st.session_state.get("_res_gen", 0) + 1
         st.session_state["_pp_open_msg"] = (f"Opened **{loaded['name'] or label}** (saved {loaded['saved_at']}): "
                                             f"{len(loaded['results']) + len(loaded['derived'])} recording(s).")
     except Exception as e:
@@ -1812,16 +1961,27 @@ def _save_open_panel():
         if res_now:
             first = str(res_now[0].get("name", "analysis")).split("-20")[0]
             nm = st.text_input("Name", f"{first} {pd.Timestamp.now():%Y-%m-%d}", key="pp_save_name")
-            inc = st.checkbox("Include the original files", value=True, key="pp_save_inputs",
-                              help="Lets you re-run the analysis later with other settings. Makes the file bigger.")
             staged_now = {k: v for k, v in st.session_state.get("staged", {}).items() if Path(v).exists()}
             fed_now = {k: v for k, v in st.session_state.get("fed_staged", {}).items() if Path(v).exists()}
+            _orig_mb = sum(Path(v).stat().st_size for v in staged_now.values()) / 1e6
+            inc = st.checkbox(f"Include the original recordings (+{_orig_mb:.0f} MB)" if staged_now else
+                              "Include the original recordings", value=False, key="pp_save_inputs",
+                              disabled=not staged_now,
+                              help="Not needed to reopen the analysis. Without them, changing the processing "
+                                   "method later re-processes the saved 1-second signals, which gives nearly the "
+                                   "same result; include them to re-run from the full-rate recordings.")
+
+            if not inc and staged_now:
+                _fed_in_staged = {str(x) for x in intake.classify([Path(v) for v in staged_now.values()])["fed"]}
+                for _k, _v in staged_now.items():
+                    if str(Path(_v)) in _fed_in_staged:
+                        fed_now.setdefault(_k, _v)
 
             def _write(target):
                 session_io.save(target, name=nm, results=res_now,
                                 derived=st.session_state.get("derived_results", []),
                                 state=session_io.snapshot_state(st.session_state), inputs=staged_now,
-                                fed_files=fed_now, include_inputs=inc, app_version="16")
+                                fed_files=fed_now, include_inputs=inc, app_version="19")
 
             desk = session_io.desktop()
             if desk is not None:
@@ -2042,30 +2202,31 @@ with st.sidebar:
     with st.expander("Processing method (formulas)", expanded=False):
         st.caption(
             "Defaults reproduce Douglass et al. 2025 Cell Metabolism (STAR Methods). "
-            "See the **Methods & math** tab for every formula."
+            "See the **Methods & math** tab for every formula. Changing anything here updates the "
+            "loaded recordings straight away."
         )
         pipeline_label = st.selectbox(
             "Pipeline",
-            ["Robust isosbestic (recommended)", "Douglass et al. 2025 (paper)",
-             "pyPhotometry / Akam & Walton (bleaching-corrected)"],
-            index=0,
-            help=("Robust: the control is fitted to the signal with a robust (Tukey bisquare) fit and "
+            PIPELINE_LABELS,
+            index=0, key="proc_pipeline",
+            help=("Douglass et al. 2025 (default): dF/F0 = (465 - fitted 405) / F0, F0 = 0.001 Hz low-pass of "
+                  "465. "
+                  "Robust: the control is fitted to the signal with a robust (Tukey bisquare) fit and "
                   "dF/F = (signal - fitted control) / fitted control (Lerner 2015; Keevers & "
                   "Jean-Richard-dit-Bressel 2025; Simpson et al. 2024). If the control moves against the "
                   "signal it is not a valid control, so it is not subtracted and only bleaching is removed. "
-                  "Paper: dF/F0 = (465 - fitted 405) / F0, F0 = 0.001 Hz low-pass of 465. "
                   "pyPhotometry: double-exponential bleaching fit removed first, then the same "
                   "405 regression, dF/F = corrected / bleaching curve."),
         )
         control_use_label = st.selectbox(
             "Use the control channel (robust pipeline)",
-            ["Automatic (recommended)", "Always", "Never"], index=0,
+            ["Automatic (recommended)", "Always", "Never"], index=0, key="proc_control_use",
             help=("Automatic: the control is subtracted only when it behaves like a control (positive "
                   "fit, and its fast changes do not run opposite to the signal's). 'Never' analyses the "
                   "signal alone, e.g. for sensors with no usable isosbestic wavelength."),
         )
         bg_volts = st.number_input(
-            "Background to subtract (pyPhotometry, V)", 0.0, 10.0, 0.0, 0.001, format="%.4f",
+            "Background to subtract (pyPhotometry, V)", 0.0, 10.0, 0.0, 0.001, format="%.4f", key="proc_bg",
             help=("Light that is not fluorescence, e.g. the detector reading with the LEDs on and the "
                   "patch cord in the dark. pyPhotometry's pulsed modes already subtract ambient light, so "
                   "leave 0 unless you measured one. Plexon camera files are handled separately."),
@@ -2073,28 +2234,29 @@ with st.sidebar:
         fit_label = st.selectbox(
             "405 → 465 fit",
             ["OLS linear best fit (paper)", "IRLS robust fit (Huber)"],
-            index=0,
+            index=0, key="proc_fit",
             help="The paper uses an ordinary least-squares 'linear best fit'.",
         )
         slope_guard = st.checkbox(
-            "Reject negative 405 slopes (recommended)", value=True,
+            "Reject negative 405 slopes (recommended)", value=True, key="proc_slope_guard",
             help=("Motion moves 405 and 465 the same way, so a real artefact fit has a "
                   "positive slope. A negative slope means the fit is eating real signal; "
                   "when this is on, the slope is set to 0 and a warning is shown."),
         )
         med_k = st.number_input(
             "Median filter kernel (samples, 0 = off)", 0, 101, int(pc.DEFAULTS["median_kernel_samples"]), 2,
+            key="proc_med_k",
             help="Paper: 'median-filtered' (size not stated). pyPhotometry convention: 5 samples.",
         )
-        lp_hz = st.number_input("Low-pass cutoff (Hz)", 0.1, 100.0, float(pc.DEFAULTS["lowpass_hz"]), 0.5,
+        lp_hz = st.number_input("Low-pass cutoff (Hz)", 0.1, 100.0, float(pc.DEFAULTS["lowpass_hz"]), 0.5, key="proc_lp",
                                 help="Paper: 10 Hz. At 20 Hz sampling this is the Nyquist limit, i.e. no-op.")
         f0_hz = st.number_input("F0 low-pass cutoff (Hz)", 0.0001, 0.1, float(pc.DEFAULTS["f0_lowpass_hz"]),
-                                0.0005, format="%.4f", help="Paper: 0.001 Hz (period ≈ 16.7 min).")
-        smooth_min = st.number_input("Long-term running average (min)", 1.0, 240.0, 30.0, 1.0,
+                                0.0005, format="%.4f", key="proc_f0", help="Paper: 0.001 Hz (period ≈ 16.7 min).")
+        smooth_min = st.number_input("Long-term running average (min)", 1.0, 240.0, 30.0, 1.0, key="proc_smooth",
                                      help="Paper: 30-minute running average.")
         export_choice = st.selectbox(
             "Graph/CSV time resolution for .ppd",
-            ["auto", "20", "10", "5", "1"], index=0,
+            ["auto", "20", "10", "5", "1"], index=0, key="proc_export",
             help="auto = full rate for short files, 1 Hz for multi-day files.",
         )
         clock_label = st.selectbox(
@@ -2102,7 +2264,7 @@ with st.sidebar:
             ["Automatic (recommended)",
              "Sample clock, anchored to PC start time",
              "Per-sample PC timestamps"],
-            index=0,
+            index=0, key="proc_clock",
             help=("Automatic: files from the new acquisition build (16 Nov 2026 on) stamp every "
                   "sample with the Windows system clock, the same clock as FED3 PC_Timestamp, so the "
                   "time axis follows those stamps. Older files stamped samples with the performance "
@@ -2495,6 +2657,38 @@ run_clicked = st.button("Run / refresh analysis", type="primary", width="stretch
 if st.session_state.pop("auto_run", False) and uploaded_files:
     run_clicked = True
 
+_proc_sig = json.dumps({**PROC_SETTINGS, "export": export_choice}, sort_keys=True, default=str)
+_res_loaded = st.session_state.get("results", [])
+_proc_prev = None
+if not _res_loaded:
+    st.session_state.pop("_proc_sig_run", None)
+elif "_proc_sig_run" not in st.session_state:
+    st.session_state["_proc_sig_run"] = _proc_sig
+elif st.session_state["_proc_sig_run"] != _proc_sig and not run_clicked:
+    _proc_prev = _snapshot_signals(_res_loaded, roi_name)
+    _have_files = {re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(p).stem)[:120] for p in uploaded_files} | \
+        {Path(p).stem for p in uploaded_files}
+    if uploaded_files and all(r["name"] in _have_files or r["name"] in
+                              {d["name"] for d in st.session_state.get("derived_results", [])}
+                              for r in _res_loaded):
+        run_clicked = True
+    else:
+        with st.spinner("Re-processing the loaded recordings with the new settings..."):
+            _new_res, _n_done, _n_fail = reprocess_saved_results(_res_loaded, roi_name, PROC_SETTINGS)
+        _by_name = {r["name"]: r for r in _new_res}
+        st.session_state["results"] = _new_res
+        st.session_state["derived_results"] = [_by_name.get(d["name"], d)
+                                               for d in st.session_state.get("derived_results", [])]
+        st.session_state["_proc_sig_run"] = _proc_sig
+        st.session_state["_res_gen"] = st.session_state.get("_res_gen", 0) + 1
+        st.session_state.pop("_fl_cache", None)
+        _rep = _change_report(_proc_prev, _new_res, roi_name) or ""
+        _rep += (" The original recordings are not loaded, so the saved 1-second signals were re-processed "
+                 "(very close to a full re-run; load the original files and press Run for an exact one).")
+        if _n_fail:
+            _rep += f" Could not re-process: {', '.join(_n_fail)} (no raw channels saved)."
+        st.session_state["_proc_note"] = _rep
+
 if run_clicked:
     if not uploaded_files:
         st.warning("Upload at least one .ppd or .csv file first.")
@@ -2628,8 +2822,26 @@ if run_clicked:
                         st.error(f"CSV analysis failed for {csv_path.name}")
                         st.code(str(e))
         _new = {r["name"] for r in all_results}
-        st.session_state["results"] = all_results + [d for d in st.session_state.get("derived_results", [])
-                                                     if d["name"] not in _new]
+        if all_results:
+            if _proc_prev is None and st.session_state.get("_proc_sig_run") not in (None, _proc_sig):
+                _proc_prev = _snapshot_signals(st.session_state.get("results", []), roi_name)
+            st.session_state["results"] = all_results + [d for d in st.session_state.get("derived_results", [])
+                                                         if d["name"] not in _new]
+            st.session_state["_proc_sig_run"] = _proc_sig
+            st.session_state["_res_gen"] = st.session_state.get("_res_gen", 0) + 1
+            st.session_state.pop("_fl_cache", None)
+            st.session_state.pop("_proc_note", None)
+            if _proc_prev:
+                st.session_state["_proc_note"] = _change_report(_proc_prev, all_results, roi_name)
+            st.rerun()
+
+if st.session_state.get("_proc_note") and st.session_state.get("results"):
+    _pn = st.columns([12, 1])
+    with _pn[0]:
+        th.note("<b>Processing settings changed.</b> " + st.session_state["_proc_note"], kind="ok")
+    if _pn[1].button("✕", key="proc_note_hide", help="Hide this message"):
+        st.session_state.pop("_proc_note", None)
+        st.rerun()
 
 
 results = st.session_state.get("results", [])
@@ -2737,7 +2949,7 @@ def standalone_lick_section(file_obj, cfg):
     c1, c2 = st.columns(2)
     with c1:
         st.download_button(
-            "Download bouts CSV", bouts.to_csv(index=False).encode(),
+            "Download bouts CSV", gt.csv_bytes(bouts),
             file_name="lick_bouts.csv", mime="text/csv", key="solo_dl_bouts")
     with c2:
         lt = pd.DataFrame({
@@ -2745,7 +2957,7 @@ def standalone_lick_section(file_obj, cfg):
             "lick_time_sec": np.concatenate(list(sources.values())),
         }).sort_values("lick_time_sec")
         st.download_button(
-            "Download lick times CSV", lt.to_csv(index=False).encode(),
+            "Download lick times CSV", gt.csv_bytes(lt),
             file_name="lick_times.csv", mime="text/csv", key="solo_dl_times")
 
 
@@ -3047,7 +3259,7 @@ else:
                     )
                     st.download_button(
                         label="Download z-score range statistics as CSV",
-                        data=z_stats_df.to_csv(index=False).encode("utf-8"),
+                        data=gt.csv_bytes(z_stats_df),
                         file_name=f"{safe_name(result['name'])}_zscore_range_statistics.csv",
                         mime="text/csv",
                     )
@@ -3071,7 +3283,7 @@ else:
                 st.dataframe(_preview_12h(view_df.head(500)), width="stretch", height=360)
                 gt.download_button(
                     label=f"Download full processed CSV for {result['name']}",
-                    data=lambda _d=full_df: _d.to_csv(index=False).encode("utf-8"),
+                    data=lambda _d=full_df: gt.csv_bytes(_d),
                     file_name=f"{safe_name(result['name'])}_processed_output.csv",
                     mime="text/csv",
                 )
@@ -3090,7 +3302,7 @@ else:
             st.dataframe(_preview_12h(view_df.head(500)), width="stretch", height=360)
             gt.download_button(
                 label=f"Download full processed CSV for {result['name']}",
-                data=lambda _d=full_df: _d.to_csv(index=False).encode("utf-8"),
+                data=lambda _d=full_df: gt.csv_bytes(_d),
                 file_name=f"{safe_name(result['name'])}_processed_output.csv",
                 mime="text/csv",
             )
@@ -3430,7 +3642,7 @@ else:
                         out_df.insert(0, "time_from_onset_sec", taxis)
                         st.download_button(
                             "Download peri-bout matrix (CSV)",
-                            out_df.to_csv(index=False).encode("utf-8"),
+                            gt.csv_bytes(out_df),
                             file_name=f"{safe_name(r['name'])}_peri_bout.csv",
                             mime="text/csv",
                         )
@@ -3442,7 +3654,7 @@ else:
                 st.dataframe(show.round(3), width="stretch", height=340)
                 st.download_button(
                     "Download bout table (CSV)",
-                    show.to_csv(index=False).encode("utf-8"),
+                    gt.csv_bytes(show),
                     file_name=f"{safe_name(r['name'])}_lick_bouts.csv",
                     mime="text/csv",
                 )

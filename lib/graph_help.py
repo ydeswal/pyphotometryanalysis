@@ -138,7 +138,8 @@ HELP = {
         read=["The curve is set to 0 just before the event, so it shows change caused around the event.",
               "Going down after 0 = the signal drops when the event happens; up = it rises.",
               "Right panel: most lines sloping the same way = a consistent effect across animals."],
-        careful="Each animal's events are averaged first, so n = animals, not events.",
+        careful="Each animal's events are averaged first, so n = animals, not events. The heatmap below shows "
+                "every event that went into the average, one row each.",
         terms=["SEM", "n"]),
     "group_lights": dict(
         what="What the signal does when the lights change, averaged over days and then over animals.",
@@ -176,9 +177,10 @@ HELP = {
         terms=["dark"]),
     "group_meal_size": dict(
         what="Does a bigger meal give a bigger signal change?",
-        colours=["each point = one meal, one colour per animal", "filled = dark phase, open = light phase",
-                 "line = best fit per animal"],
-        read=["Lines sloping the same way in every animal = the signal tracks how much was eaten."],
+        colours=["each point = one meal, coloured by group (or by animal)", "filled = dark phase, open = light phase",
+                 "thick line = the group's mean of its animals' fit lines, band = SEM; thin lines = each animal"],
+        read=["Lines sloping the same way in every animal = the signal tracks how much was eaten.",
+              "Untick 'Show every meal' to compare only the group lines."],
         careful="Meals of one animal are not independent; the test uses one slope per animal.",
         terms=[]),
     "group_meal_aligned": dict(

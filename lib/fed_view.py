@@ -446,6 +446,8 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
                 st.caption("Pellets taken before the photometry started or after it stopped have no signal to "
                            "go with them; they still count in the intake graphs.")
 
+    groups = _group_editor(animals, results, rec_of)
+
     view = st.radio("Feeding view", ["Photometry above, food below", "One graph: signal + eating",
                                      "Aligned to eating", "All animals", "FED health"],
                     horizontal=True, key="fed_view",
@@ -460,8 +462,17 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
         ref_clock = fed.events["time"].min().floor("h")
 
     if view == "All animals":
-        _all_animals(fed, sessions, grams_each, bin_min, ref_clock, max_points, height_mult, config, results, rec_of, roi, prepare_df)
+        _all_animals(fed, sessions, grams_each, bin_min, ref_clock, max_points, height_mult, config, results, rec_of,
+                     roi, prepare_df, groups)
         return
+    if view == "Aligned to eating" and len(rec_of) >= 2:
+        who = st.radio("Show", ["One animal", "All animals, by group"], horizontal=True, key="fed_al_who",
+                       help="All animals, by group: every animal's events averaged, then the animals of each group "
+                            "(mean ± SEM, each animal counts once), and every event as one row of a heatmap.")
+        if who != "One animal":
+            _aligned_groups(results, rec_of, groups, fed, sessions, roi, prepare_df, grams_each,
+                            int(height_mult * 640), config)
+            return
     if view == "FED health":
         _fed_health(fed, sessions, ref_clock, max_points, height_mult, config, results, rec_of, prepare_df)
         return
@@ -724,27 +735,87 @@ def _aligned(t, y, sig_label, pellets_s, meals, cov_s, pel_rows, cs, animal, gra
         tbl.insert(4, "meal (g)", np.round(mm["n_pellets"].to_numpy() * grams_each, 3))
         tbl.insert(5, "meal length (s)", np.round(mm["duration_s"].to_numpy(), 1))
     st.dataframe(tbl, hide_index=True, width="stretch", height=min(420, 40 + 35 * len(tbl)))
-    gt.download_button("Download this table (CSV)", data=lambda: tbl.to_csv(index=False).encode(),
+    gt.download_button("Download this table (CSV)", data=lambda: gt.csv_bytes(tbl),
                        file_name=f"{animal}_{'meals' if meal_mode else 'pellets'}_aligned.csv",
                        mime="text/csv", key=f"fed_dl_{animal}_{meal_mode}")
 
 
+def _group_editor(animals, results, rec_of):
+    """Group label for each FED animal. Labels from Group analysis are used until changed here."""
+    ss = st.session_state
+    assign = ss.get("grp_assign") or {}
+    default = {}
+    for v in assign.values():
+        if v.get("include", True) and v.get("animal") and v.get("group"):
+            default.setdefault(str(v["animal"]), str(v["group"]))
+    for a, i in rec_of.items():
+        v = assign.get(str(results[i]["name"])) or {}
+        if v.get("group"):
+            default[a] = str(v["group"])
+    own = ss.get("fed_groups") or {}
+    base = pd.DataFrame({"animal": list(animals),
+                         "group": [str(own.get(a, default.get(a, "All"))) for a in animals]})
+    n = base["group"].nunique()
+    with st.expander(f"Groups: {n} group{'s' if n != 1 else ''}" + (" (label animals here to compare groups)"
+                                                                    if n == 1 else ""), expanded=False):
+        st.caption("Give each animal a group label (e.g. p / np, or Control / Drug). The **All animals** and "
+                   "**Aligned to eating** views then show each group's mean ± SEM, with every animal still "
+                   "available. Labels typed under Group analysis appear here until you change them.")
+        ed = st.data_editor(base, key=f"fed_grp_ed_{ss.get('fed_grp_ver', 0)}", hide_index=True, width="stretch",
+                            disabled=["animal"],
+                            column_config={"animal": st.column_config.TextColumn("Animal (FED ID)"),
+                                           "group": st.column_config.TextColumn("Group")})
+    out = {}
+    for a, g in zip(ed["animal"], ed["group"]):
+        g = "" if g is None else str(g).strip()
+        out[str(a)] = g if g and g.lower() not in ("nan", "none") else "All"
+    ss["fed_groups"] = {a: g for a, g in out.items() if g != default.get(a, "All")}
+    return out
+
+
+def _cum_on_grid(ps, grid, grams_each, cov_s):
+    c = np.searchsorted(ps, grid, side="right").astype(float) * grams_each
+    lo = min([a for a, _ in cov_s] + [float(ps.min())])
+    hi = max([b for _, b in cov_s] + [float(ps.max())])
+    c[(grid < lo) | (grid > hi)] = np.nan
+    return c
+
+
 def _all_animals(fed, sessions, grams_each, bin_min, ref, max_points, height_mult, config,
-                 results, rec_of, roi, prepare_df):
+                 results, rec_of, roi, prepare_df, groups=None):
+    import group_view as gv
+    groups = groups or {}
+    rank = {a: rec_of.get(a, len(results) + k) for k, a in enumerate(fed.animals)}
+    glist = sorted(dict.fromkeys(groups.get(a, "All") for a in fed.animals),
+                   key=lambda g: min(rank[a] for a in fed.animals if groups.get(a, "All") == g))
+    multi = len(glist) > 1
+    show = st.radio("Show", ["Groups (mean ± SEM)", "Every animal", "Both"], horizontal=True, key="fed_all_show",
+                    help="Groups: the mean cumulative intake of each group with its SEM band (each animal counts "
+                         "once). Every animal: one line per animal. Set groups under Groups above.") \
+        if multi else "Every animal"
     fig = go.Figure()
     rows = []
     palette = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#7c3aed", "#111827"]
     t_lo, t_hi = np.inf, -np.inf
+    per = {}
     for i, a in enumerate(fed.animals):
         ps = fed3.to_seconds(fed.times(a, "pellet", sessions), ref)
         cov = fed.coverage_of(a, sessions)
         cov_s = list(zip(fed3.to_seconds(cov["start"], ref), fed3.to_seconds(cov["stop"], ref)))
         if ps.size == 0:
             continue
+        g = groups.get(a, "All")
+        per[a] = (np.sort(ps), cov_s, g)
         t_lo, t_hi = min(t_lo, ps.min(), *(c[0] for c in cov_s)), max(t_hi, ps.max(), *(c[1] for c in cov_s))
-        fig.add_trace(go.Scatter(x=np.r_[ps[0], ps], y=np.r_[0, np.arange(1, ps.size + 1)] * grams_each,
-                                 mode="lines", line=dict(shape="hv", width=2, color=palette[i % len(palette)]),
-                                 name=a, hovertemplate=f"{a}: %{{y:.2f}} g<extra></extra>"))
+        if show != "Groups (mean ± SEM)":
+            col = gv.PALETTE[glist.index(g) % len(gv.PALETTE)] if show == "Both" else palette[i % len(palette)]
+            fig.add_trace(go.Scatter(x=np.r_[ps[0], ps], y=np.r_[0, np.arange(1, ps.size + 1)] * grams_each,
+                                     mode="lines", line=dict(shape="hv", width=1.2 if show == "Both" else 2,
+                                                             color=col),
+                                     opacity=0.4 if show == "Both" else 1.0, legendgroup=g if show == "Both" else a,
+                                     showlegend=show != "Both",
+                                     name=a if show != "Both" else f"{a} · {g}",
+                                     hovertemplate=f"{a} · {g}: %{{y:.2f}} g<extra></extra>"))
         meals = fed3.find_meals(ps, 60.0, 2)
         logged = sum(b - c for c, b in cov_s) / 3600.0
         rows.append({"animal": a, "pellets": ps.size, "food (g)": round(ps.size * grams_each, 3),
@@ -756,6 +827,33 @@ def _all_animals(fed, sessions, grams_each, bin_min, ref, max_points, height_mul
     if not rows:
         st.info("No pellets in the selected sessions.")
         return
+    if show != "Every animal" and per:
+        grid = np.arange(t_lo, t_hi + 1.0, max(60.0, (t_hi - t_lo) / 2000.0))
+        for gi, g in enumerate(glist):
+            mem = [(ps, cov_s) for a, (ps, cov_s, gg) in per.items() if gg == g]
+            if not mem:
+                continue
+            M = np.vstack([_cum_on_grid(ps, grid, grams_each, cov_s) for ps, cov_s in mem])
+            n = np.isfinite(M).sum(axis=0)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                mean = np.where(n > 0, np.nansum(M, axis=0) / np.maximum(n, 1), np.nan)
+                if M.shape[0] > 1:
+                    import warnings
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", RuntimeWarning)
+                        sem = np.where(n > 1, np.nanstd(M, axis=0, ddof=1) / np.sqrt(np.maximum(n, 1)), np.nan)
+                else:
+                    sem = np.full(grid.size, np.nan)
+            col = gv.PALETTE[gi % len(gv.PALETTE)]
+            ok = np.isfinite(sem)
+            if ok.any():
+                fig.add_trace(go.Scatter(x=np.r_[grid[ok], grid[ok][::-1]],
+                                         y=np.r_[(mean + sem)[ok], (mean - sem)[ok][::-1]],
+                                         fill="toself", fillcolor=gv._rgba(col, 0.2), line_width=0,
+                                         hoverinfo="skip", showlegend=False, legendgroup=g))
+            fig.add_trace(go.Scatter(x=grid, y=mean, mode="lines", line=dict(color=col, width=3), legendgroup=g,
+                                     name=f"{g} (n = {M.shape[0]} animals)", customdata=n,
+                                     hovertemplate=f"{g}: %{{y:.2f}} g (mean of %{{customdata}})<extra></extra>"))
     allcov = []
     for a in fed.animals:
         cov = fed.coverage_of(a, sessions)
@@ -768,12 +866,21 @@ def _all_animals(fed, sessions, grams_each, bin_min, ref, max_points, height_mul
     gt.chart_block(fig, key="fed_all", max_points=max_points, clock_start=ref, config=config,
                    time_hover="clock")
     tbl = pd.DataFrame(rows)
+    tbl.insert(0, "group", [groups.get(a, "All") for a in tbl["animal"]])
+    if multi:
+        tbl = tbl.sort_values("group", kind="stable", key=lambda c: c.map({g: i for i, g in enumerate(glist)}))
     hs = fed3.health_summary(fed, sessions, [r["animal"] for r in rows])
     if len(hs) and (hs.drop(columns="animal").to_numpy(dtype=object) != 0).any():
         tbl = tbl.merge(hs[["animal", "jams", "JAMMED", "jam time (min)", "disconnects", "disconnected (min)",
                             "restarts", "email alerts"]], on="animal", how="left")
     st.dataframe(tbl, hide_index=True, width="stretch")
-    th.explain("How to read this", "Grey: no FED logging for any animal. Meals in this table use the default "
+    if multi:
+        cmp_tab = tbl.drop(columns=[c for c in ("photometry",) if c in tbl.columns]).assign(recording=tbl["animal"])
+        gv._group_compare_block(cmp_tab, "fed_all_cmp", height_mult, default_metric="pellets / h logged",
+                                title="Compare intake between groups")
+    th.explain("How to read this", "Group lines: at each moment, the mean cumulative intake of the animals of that "
+               "group whose FED was logging (each animal counts once); the band is the SEM. An animal's line starts "
+               "when its FED log starts. Grey: no FED logging for any animal. Meals in this table use the default "
                "definition; change it per animal in the other views. Jam / disconnect / restart columns come "
                "from the FED3 controller 2.0 status rows; see the FED health view.")
 
@@ -881,7 +988,7 @@ def _fed_health(fed, sessions, ref, max_points, height_mult, config, results, re
         lst = pd.DataFrame(rows).sort_values("_t").drop(columns="_t")
         st.markdown(f"**Every FED problem and alert** ({len(lst)})")
         st.dataframe(lst, hide_index=True, width="stretch", height=min(460, 40 + 35 * len(lst)))
-        gt.download_button("Download this list (CSV)", data=lambda: lst.to_csv(index=False).encode(),
+        gt.download_button("Download this list (CSV)", data=lambda: gt.csv_bytes(lst),
                            file_name="fed_health_events.csv", mime="text/csv", key="fed_h_dl")
     else:
         st.success("No FED problems recorded for the selected sessions.")
@@ -889,3 +996,136 @@ def _fed_health(fed, sessions, ref, max_points, height_mult, config, results, re
     if fb:
         st.caption(f"{fb} row(s) had no PC_Timestamp (the FED had just restarted and was not yet re-synced); "
                    "they are timed by when the PC received them, normally within a few milliseconds.")
+
+
+def _aligned_groups(results, rec_of, groups, fed, sessions, roi, prepare_df, grams_each, h, config):
+    """Every matched animal's events, averaged per animal and then per group, plus every event as a heatmap row."""
+    import warnings
+
+    import group_view as gv
+    import longitudinal as lg
+    from scipy import stats as sst
+    first = prepare_df(results[next(iter(rec_of.values()))]["df"])
+    kinds = [k for k in signal_kinds(first, roi) if k.startswith(("z-score", "dF/F")) and "running" not in k]
+    if not kinds:
+        st.info("No dF/F or z-score signal in the matched recordings.")
+        return
+    zi = next((i for i, k in enumerate(kinds) if k.startswith("z-score")), 0)
+    a = st.columns([1.6, 1.3, 1, 1, 1, 1])
+    kind = a[0].selectbox("Signal", kinds, index=zi, key="fed_ag_kind",
+                          help="z-score puts every animal on the same scale, which is best when animals are "
+                               "averaged together.")
+    what = a[1].radio("Align to", ["Meal onsets", "Every pellet"], key="fed_ag_to")
+    meal_mode = what == "Meal onsets"
+    pre = a[2].number_input("Seconds before", 10.0, 3600.0, 300.0 if meal_mode else 120.0, 10.0,
+                            key=f"fed_ag_pre_{meal_mode}")
+    post = a[3].number_input("Seconds after", 10.0, 3600.0, 600.0 if meal_mode else 180.0, 10.0,
+                             key=f"fed_ag_post_{meal_mode}")
+    b0 = a[4].text_input("Baseline window (s)", "-100,-50" if meal_mode else "-40,-20",
+                         key=f"fed_ag_base_{meal_mode}")
+    r0 = a[5].text_input("Response window (s)", "0,50" if meal_mode else "0,20", key=f"fed_ag_resp_{meal_mode}")
+    try:
+        base = tuple(float(v) for v in b0.split(","))[:2]
+        resp = tuple(float(v) for v in r0.split(","))[:2]
+        assert base[0] < base[1] and resp[0] < resp[1]
+    except Exception:
+        st.error("Windows must look like  -100,-50  (start,end in seconds).")
+        return
+    mc = st.columns([1, 1, 1.4, 2.6])
+    gap_s = mc[0].number_input("Meal: max gap between pellets (s)", 5.0, 3600.0, 60.0, 5.0, key="fed_ag_gap")
+    min_p = int(mc[1].number_input("Meal: min pellets", 1, 50, 2, 1, key="fed_ag_min"))
+    show_each = mc[2].checkbox("Show each animal's average", value=False, key="fed_ag_each")
+    pre = max(pre, -base[0] + 5)
+    post = max(post, resp[1] + 5)
+    E, curves, rows, dt = [], {}, [], None
+    for an, i in rec_of.items():
+        r = results[i]
+        df = prepare_df(r["df"])
+        cs = gt.clock_start_of(df, r.get("settings"))
+        if cs is None or kind not in signal_kinds(df, roi):
+            continue
+        t, y, _unit, _ = _signal(df, roi, kind, 30.0)
+        t, y = np.asarray(t, float), np.asarray(y, float)
+        ok = np.isfinite(t)
+        t, y = t[ok], y[ok]
+        if t.size < 10:
+            continue
+        if dt is None:
+            dt = max(float(np.median(np.diff(t))), (pre + post) / 1500.0)
+        ps = np.sort(fed3.to_seconds(fed.times(an, "pellet", sessions), cs))
+        ps = ps[(ps >= t[0]) & (ps <= t[-1])]
+        meals = fed3.find_meals(ps, gap_s, min_p)
+        ev = meals["onset"].to_numpy(float) if (meal_mode and len(meals)) else (np.zeros(0) if meal_mode else ps)
+        rr = lg.event_response(t, y, ev, pre, post, renorm=base, base=base, resp=resp, dt=dt)
+        if not rr["n"]:
+            continue
+        g = groups.get(an, "All")
+        sizes = dict(zip(np.round(meals["onset"].to_numpy(float), 6), meals["n_pellets"].to_numpy(float))) \
+            if meal_mode and len(meals) else {}
+        for k, te in enumerate(np.asarray(rr["kept"], float)):
+            E.append({"group": g, "animal": an, "onset": float(te),
+                      "size": sizes.get(round(float(te), 6), np.nan) if meal_mode else 1.0,
+                      "delta": float(rr["deltas"][k]), "trace": rr["mat"][k],
+                      "when": gt.fmt_clock(cs, float(te), decimals=0)})
+        curves[an] = (g, rr["curve"], rr["tax"])
+        rows.append({"group": g, "animal": an, "recording": r["name"], "events": int(rr["n"]),
+                     "before (mean)": rr["pre"], "after (mean)": rr["post"],
+                     "change (after − before)": rr["post"] - rr["pre"]})
+    if not E:
+        st.info("No event has a complete window inside the matched recordings.")
+        return
+    glist = [g for g in dict.fromkeys(groups.get(an, "All") for an in rec_of) if any(c[0] == g for c in curves.values())]
+    tax = next(iter(curves.values()))[2]
+    fig = go.Figure()
+    fig.add_vrect(x0=base[0], x1=base[1], fillcolor="rgba(100,116,139,0.15)", line_width=0, layer="below")
+    fig.add_vrect(x0=resp[0], x1=resp[1], fillcolor="rgba(37,99,235,0.12)", line_width=0, layer="below")
+    for gi, g in enumerate(glist):
+        col = gv.PALETTE[gi % len(gv.PALETTE)]
+        M = np.vstack([c for gg, c, _ in curves.values() if gg == g])
+        if show_each:
+            for an, (gg, c, _) in curves.items():
+                if gg == g:
+                    fig.add_trace(go.Scatter(x=tax, y=c, mode="lines", line=dict(color=col, width=1), opacity=0.35,
+                                             legendgroup=g, showlegend=False,
+                                             hovertemplate=f"{an}: %{{y:.3g}}<extra></extra>"))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            mean = np.nanmean(M, axis=0)
+            sem = np.nanstd(M, axis=0, ddof=1) / np.sqrt(M.shape[0]) if M.shape[0] > 1 else None
+        if sem is not None:
+            okb = np.isfinite(sem) & np.isfinite(mean)
+            fig.add_trace(go.Scatter(x=np.r_[tax[okb], tax[okb][::-1]],
+                                     y=np.r_[(mean + sem)[okb], (mean - sem)[okb][::-1]],
+                                     fill="toself", fillcolor=gv._rgba(col, 0.22), line_width=0, hoverinfo="skip",
+                                     showlegend=False, legendgroup=g))
+        fig.add_trace(go.Scatter(x=tax, y=mean, mode="lines", line=dict(color=col, width=2.6), legendgroup=g,
+                                 meta={"sm": 1.0},
+                                 name=f"{g} (n = {M.shape[0]} animals, {sum(e['group'] == g for e in E)} events)"))
+    fig.add_vline(x=0, line=dict(color="#111827", width=1.2, dash="dot"))
+    fig.add_hline(y=0, line=dict(color="#94a3b8", width=1))
+    unit = f"Δ {kind}"
+    fig.update_layout(template="plotly_white", height=int(h * 0.75), margin=dict(l=70, r=20, t=50, b=60),
+                      xaxis_title=f"seconds from {'meal onset' if meal_mode else 'pellet'}", yaxis_title=unit,
+                      legend=dict(orientation="h", y=1.1, x=0), font=dict(color="#111827"), hovermode="x unified")
+    gt.plot(fig, "fed_ag_fig", config=config)
+    tab = pd.DataFrame(rows)
+    lines = []
+    for g in glist:
+        d = tab.loc[tab["group"] == g, "change (after − before)"].to_numpy(float)
+        txt = (f"**{g}**: change {np.mean(d):+.3g} ± {np.std(d, ddof=1) / np.sqrt(d.size):.2g} (mean ± SEM, n = "
+               f"{d.size} animals)") if d.size > 1 else f"**{g}**: change {d[0]:+.3g} (1 animal)"
+        if d.size >= 3 and np.any(d != 0):
+            txt += (f"; one-sample t-test p = {sst.ttest_1samp(d, 0).pvalue:.3g}, "
+                    f"Wilcoxon p = {sst.wilcoxon(d).pvalue:.3g}")
+        lines.append(txt)
+    st.markdown("  \n".join(lines))
+    gv._event_heatmap_block(E, tax, base, resp, unit, "Meal start" if meal_mode else "Every pellet", h / 640.0,
+                            config, "fed_ag_hm")
+    st.dataframe(tab.round(4), hide_index=True, width="stretch")
+    if len(glist) > 1:
+        gv._group_compare_block(tab, "fed_ag_cmp", h / 640.0, default_metric="change (after − before)",
+                                title="Compare the change between groups")
+    th.explain("How to read this", "Each event is shifted so its baseline window averages 0 (as in the "
+               "single-animal view). Each animal's events are averaged first, then the animals of a group: the line "
+               "is the group mean and the band its SEM, so n is animals, not events. The heatmap shows every event "
+               "that went into it.")

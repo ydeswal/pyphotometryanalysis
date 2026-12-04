@@ -380,7 +380,7 @@ def render(results, roi):
         for i, r in enumerate(derived):
             c = st.columns([3, 1.2, 1])
             c[0].markdown(f"`{r['name']}` · " + " ".join(r["settings"].get("notes", [])[:1]))
-            c[1].download_button("Download CSV", r["df"].to_csv(index=False).encode(),
+            c[1].download_button("Download CSV", gt.csv_bytes(r["df"]),
                                  f"{r['name']}_processed_output.csv", "text/csv", key=f"rt_dl_{i}")
             if c[2].button("Remove", key=f"rt_rm_{i}"):
                 st.session_state["derived_results"] = [d for d in derived if d["name"] != r["name"]]

@@ -82,7 +82,7 @@ def _compute(members, P, base_min, bl_end, alignment, ref):
     for m in members:
         if m["t"] is None or len(m["t"]) < 50:
             continue
-        key = (m["name"], len(m["t"]), float(m["t"][0]), float(m["t"][-1]), str(m.get("cs")), P["norm"],
+        key = (st.session_state.get("_res_gen", 0), m["name"], len(m["t"]), float(m["t"][0]), float(m["t"][-1]), str(m.get("cs")), P["norm"],
                P["split"], P["band"], P["sm_peak"], P["sm_var"], P["trailing"], P["prom"], gt.LIGHTS_OFF_H,
                gt.LIGHTS_ON_H, base_min, str(bl_end), alignment)
         if key not in cache:
@@ -470,7 +470,7 @@ def render(members, norm_default, base_min, bl_end, alignment, ref, stat, sig_la
         st.caption("Every measure, one row per recording. Pick a measure to compare the groups; the animal is the "
                    "unit.")
         st.dataframe(tab.round(4), hide_index=True, width="stretch")
-        gt.download_button("Download the table (CSV)", data=tab.to_csv(index=False).encode(),
+        gt.download_button("Download the table (CSV)", data=gt.csv_bytes(tab),
                            file_name="fluctuation_measures.csv", mime="text/csv", key="fl_dl")
         num = [c for c in tab.columns if c not in ("group", "animal", "recording") and not c.startswith("hours")]
         default = next((c for c in num if c.startswith("SD · light")), num[0] if num else None)

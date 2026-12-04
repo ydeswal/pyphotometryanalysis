@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 FORMAT = "pyphot-analysis"
-VERSION = 1
+VERSION = 2
 EXT = ".pyphot"
 
 VALUE_WIDGETS = ("checkbox", "toggle", "radio", "selectbox", "multiselect", "select_slider", "slider", "text_input",
@@ -23,7 +23,10 @@ OTHER_WIDGETS = ("button", "download_button", "file_uploader", "data_editor", "p
                  "form_submit_button", "chat_input", "camera_input", "audio_input", "link_button", "date_input",
                  "time_input")
 SKIP_KEYS = {"results", "derived_results", "staged", "stage_dir", "fed_staged", "fed_dir", "fed_sig", "fed_data",
-             "upload_gen", "fed_gen", "auto_run", "file_events", "init"}
+             "upload_gen", "fed_gen", "auto_run", "file_events", "init", "ai_keys", "chat_password", "_proc_prev"}
+PRIVATE = ("ai_key", "password", "secret", "token", "api_key")
+TIME_COLS = ("time_sec", "clock_unix", "elapsed_sec")
+DT_FMT = "%Y-%m-%d %H:%M:%S.%f"
 
 
 def _registry():
@@ -144,7 +147,8 @@ def snapshot_state(state):
     out = {}
     for key in list(state.keys()):
         k = str(key)
-        if k in SKIP_KEYS or k.startswith("_") or k.startswith("FormSubmitter"):
+        if k in SKIP_KEYS or k.startswith("_") or k.startswith("FormSubmitter") or \
+                any(w in k.lower() for w in PRIVATE):
             continue
         kind = reg.get(k)
         if kind is not None and kind not in VALUE_WIDGETS:
@@ -156,28 +160,169 @@ def snapshot_state(state):
     return out
 
 
+def _hms(t):
+    out = []
+    for x in t:
+        sec = int(round(float(x)))
+        out.append(f"{sec // 3600:02d}:{(sec % 3600) // 60:02d}:{sec % 60:02d}")
+    return out
+
+
+def _same_nan(a, b):
+    return np.array_equal(np.isfinite(a), np.isfinite(b))
+
+
+def compact(df):
+    """Shrink a results table for saving. Returns (table, recipe); expand(table, recipe) gives it back.
+
+    Exact duplicates and exact linear copies (dF/F in %, z-scores, hours, clock seconds) are rebuilt from the
+    column they copy; text clocks are stored as numbers; signals as 32-bit floats (7 significant digits);
+    regular time stamps as whole microseconds."""
+    recipe = {"order": [str(c) for c in df.columns], "derive": {}, "dtypes": {}, "us": [], "f32": [], "ms": {}}
+    keep = {}
+    restored = {}
+    n = len(df)
+    sub = np.unique(np.linspace(0, max(n - 1, 0), min(n, 4000)).astype(int)) if n else np.array([], int)
+    for c in df.columns:
+        c = str(c)
+        col = df[c]
+        recipe["dtypes"][c] = str(col.dtype)
+        if col.dtype.kind in "OSU" or str(col.dtype) in ("string", "str"):
+            v = col.astype(str).to_numpy()
+            if "time_sec" in restored and n and (v == np.asarray(_hms(restored["time_sec"]), dtype=object)).all():
+                recipe["derive"][c] = {"hms": "time_sec"}
+                continue
+            try:
+                ts = pd.to_datetime(pd.Series(v), format=DT_FMT)
+                back = ts.dt.strftime(DT_FMT).str[:-3].to_numpy()
+                if n and (back == v).all():
+                    ms = ts.astype("datetime64[ms]").astype("int64").to_numpy()
+                    keep[f"__ms__{c}"] = ms
+                    recipe["ms"][c] = f"__ms__{c}"
+                    continue
+            except (ValueError, TypeError):
+                pass
+            keep[c] = col
+            continue
+        if col.dtype.kind in "iub":
+            keep[c] = pd.to_numeric(col, downcast="integer") if col.dtype.kind in "iu" else col
+            restored[c] = col.to_numpy()
+            continue
+        if col.dtype.kind != "f":
+            keep[c] = col
+            continue
+        y = col.to_numpy(dtype=float)
+        fin = np.isfinite(y)
+        done = False
+        is_time = c in TIME_COLS or c.endswith(("_unix", "_hours"))
+        if fin.sum() >= 3:
+            tol = 1e-6 if is_time else max(1e-6 * np.nanstd(y[fin]), 4e-7 * np.nanmax(np.abs(y[fin])))
+            ys = y[sub]
+            for src, r in restored.items():
+                if r.dtype.kind != "f" or not _same_nan(r, y):
+                    continue
+                rs = r[sub]
+                ok = np.isfinite(rs) & np.isfinite(ys)
+                if ok.sum() < 3 or np.ptp(rs[ok]) == 0:
+                    continue
+                a, b = np.polyfit(rs[ok], ys[ok], 1)
+                if not (np.isfinite(a) and np.isfinite(b)) or a == 0:
+                    continue
+                if np.nanmax(np.abs(a * rs[ok] + b - ys[ok])) > tol:
+                    continue
+                err = np.abs(a * r[fin] + b - y[fin])
+                if err.max() <= tol:
+                    recipe["derive"][c] = {"lin": [src, float(a), float(b)]}
+                    restored[c] = a * r + b
+                    done = True
+                    break
+        if done:
+            continue
+        if c in TIME_COLS and fin.all() and n:
+            us = np.round(y * 1e6)
+            if np.abs(us).max() < 2 ** 62 and np.abs(us / 1e6 - y).max() <= 1e-6:
+                keep[c] = us.astype(np.int64)
+                recipe["us"].append(c)
+                restored[c] = us.astype(np.int64) / 1e6
+                continue
+        if c in TIME_COLS or c.endswith("_unix"):
+            keep[c] = y
+            restored[c] = y
+            continue
+        y32 = y.astype(np.float32)
+        keep[c] = y32
+        recipe["f32"].append(c)
+        restored[c] = y32.astype(float)
+    return pd.DataFrame(keep, index=range(n)) if keep else pd.DataFrame(index=range(n)), recipe
+
+
+def expand(df, recipe):
+    if not recipe:
+        return df
+    out = {}
+    for c in recipe.get("us", []):
+        if c in df.columns:
+            df[c] = df[c].to_numpy(dtype=np.int64) / 1e6
+    for c in recipe.get("f32", []):
+        if c in df.columns:
+            df[c] = df[c].to_numpy(dtype=float)
+    for c, src in recipe.get("ms", {}).items():
+        ts = pd.to_datetime(df[src].to_numpy(dtype=np.int64), unit="ms")
+        out[c] = pd.Series(ts.strftime(DT_FMT), index=df.index).str[:-3]
+    have = {c: df[c] for c in df.columns if not str(c).startswith("__ms__")}
+    have.update(out)
+    for c in recipe["order"]:
+        spec = recipe.get("derive", {}).get(c)
+        if spec is None:
+            continue
+        if "lin" in spec:
+            src, a, b = spec["lin"]
+            have[c] = a * np.asarray(have[src], dtype=float) + b
+        elif "hms" in spec:
+            have[c] = _hms(np.asarray(have[spec["hms"]], dtype=float))
+    res = pd.DataFrame({c: have[c] for c in recipe["order"] if c in have}, index=df.index)
+    for c, dt in recipe.get("dtypes", {}).items():
+        if c in res.columns and dt.startswith(("int", "uint")) and str(res[c].dtype) != dt:
+            try:
+                res[c] = res[c].astype(dt)
+            except (TypeError, ValueError):
+                pass
+    return res
+
+
 def _write_df(zf, path, df):
     buf = io.BytesIO()
     try:
-        df.to_parquet(buf, compression="zstd", index=False)
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        small, recipe = compact(df)
+        tab = pa.Table.from_pandas(small, preserve_index=False)
+        floats = [f.name for f in tab.schema if pa.types.is_floating(f.type)]
+        us = [c for c in recipe["us"] + list(recipe["ms"].values()) if c in small.columns]
+        enc = {c: "DELTA_BINARY_PACKED" for c in us}
+        dict_cols = [f.name for f in tab.schema if f.name not in us and f.name not in floats]
+        pq.write_table(tab, buf, compression="zstd", compression_level=6, use_dictionary=dict_cols or False,
+                       use_byte_stream_split=floats or False, column_encoding=enc or None)
         zf.writestr(path + ".parquet", buf.getvalue(), compress_type=zipfile.ZIP_STORED)
-        return path + ".parquet"
+        return path + ".parquet", recipe
     except Exception:
         zf.writestr(path + ".csv", df.to_csv(index=False), compress_type=zipfile.ZIP_DEFLATED)
-        return path + ".csv"
+        return path + ".csv", None
 
 
-def _read_df(zf, path):
+def _read_df(zf, path, recipe=None):
     with zf.open(path) as fh:
         data = io.BytesIO(fh.read())
-    return pd.read_parquet(data) if path.endswith(".parquet") else pd.read_csv(data)
+    df = pd.read_parquet(data) if path.endswith(".parquet") else pd.read_csv(data)
+    return expand(df, recipe)
 
 
 def _pack_result(zf, r, prefix):
     entry = {}
     for k, v in r.items():
         if isinstance(v, pd.DataFrame):
-            entry[k] = {"__file__": _write_df(zf, f"{prefix}_{k}", v)}
+            f, recipe = _write_df(zf, f"{prefix}_{k}", v)
+            entry[k] = {"__file__": f, "__recipe__": recipe}
         else:
             try:
                 entry[k] = _enc(v)
@@ -190,7 +335,7 @@ def _unpack_result(zf, entry):
     out = {}
     for k, v in entry.items():
         if isinstance(v, dict) and "__file__" in v:
-            out[k] = _read_df(zf, v["__file__"])
+            out[k] = _read_df(zf, v["__file__"], v.get("__recipe__"))
         else:
             out[k] = _dec(v)
     return out
@@ -246,7 +391,14 @@ def load(source, work_dir=None):
                 arc = e["file"]
                 if ".." in Path(arc).parts or Path(arc).is_absolute():
                     continue
-                dest = work / group / Path(arc).name[4:]
+                parts = [x for x in str(e.get("label", "")).replace("\\", "/").split("/") if x not in ("", ".", "..")]
+                folder = "".join(ch if ch.isalnum() or ch in "_.-" else "_" for ch in parts[-2])[:120] \
+                    if len(parts) > 1 else "files"
+                dest = work / group / (folder or "files") / Path(arc).name[4:]
+                k = 2
+                while dest.exists():
+                    dest = dest.with_name(f"{Path(arc).name[4:].rsplit('.', 1)[0]}_{k}.{Path(arc).suffix.lstrip('.')}")
+                    k += 1
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(arc) as src, open(dest, "wb") as dst:
                     while True:
@@ -281,6 +433,7 @@ def apply(state_obj, loaded):
     state_obj["_pp_restore_widgets"] = pend
     state_obj["staged"] = dict(loaded["inputs"])
     state_obj["stage_dir"] = str(Path(loaded["work_dir"]) / "inputs")
+    Path(state_obj["stage_dir"]).mkdir(parents=True, exist_ok=True)
     state_obj["fed_staged"] = dict(loaded["fed"])
     state_obj["fed_dir"] = str(Path(loaded["work_dir"]) / "fed")
     for k in ("fed_data", "fed_sig", "auto_run"):

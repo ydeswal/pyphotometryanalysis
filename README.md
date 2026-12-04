@@ -38,6 +38,9 @@ Open **💾 Save or open an analysis** at the top of the sidebar and click **Sav
 or pick it under *Saved analyses on this computer*, and everything comes back without uploading or re-running. On
 the website, use **Download the analysis file** and open it with the upload box in the same panel.
 
+Files are small (about 1–2 MB per day-long recording) because the original recordings are left out unless you
+tick *Include the original recordings*. FED3 files are always kept. API keys are never saved.
+
 ## Optional: Ask AI panel
 
 Put your own key in a file called `secrets.toml` (Mac: in `~/Library/Application Support/PyPhotometry Analysis`;

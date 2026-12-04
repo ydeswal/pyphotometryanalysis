@@ -478,6 +478,8 @@ def lighten_figure(fig, max_points):
         d = np.diff(xx) if xx is not None and n > 2 else np.zeros(0)
         d = d[np.isfinite(d) & (d > 0)]
         step = float(np.median(d)) if d.size else None
+        if getattr(tr.line, "shape", None) in ("hv", "vh", "hvh", "vhv"):
+            step = None
         extras = {}
         for attr in ("customdata", "text", "hovertext"):
             v = getattr(tr, attr)
@@ -804,6 +806,27 @@ def _streamlit_version():
         return tuple(int(p) for p in st.__version__.split(".")[:2])
     except (ValueError, AttributeError):
         return (0, 0)
+
+
+def csv_bytes(df):
+    """CSV text for a download: 7 significant digits for signals, full precision for time columns."""
+    d = df.copy()
+    for c in d.columns:
+        col = d[c]
+        if col.dtype.kind != "f":
+            continue
+        name = str(c).lower()
+        if name.endswith(("_unix",)) or name == "clock_unix":
+            fmt = "%.3f"
+        elif name in ("time_sec", "elapsed_sec") or name.endswith(("_sec", "_s")):
+            fmt = "%.4f"
+        else:
+            continue
+        v = col.to_numpy(dtype=float)
+        txt = np.char.mod(fmt, np.nan_to_num(v, nan=0.0)).astype(object)
+        txt[~np.isfinite(v)] = ""
+        d[c] = txt
+    return d.to_csv(index=False, float_format="%.7g").encode("utf-8")
 
 
 def download_button(label, data, *args, **kwargs):

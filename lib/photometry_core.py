@@ -1448,3 +1448,62 @@ def process_photometry(signal_raw, control_raw, fs, settings=None,
         "notes": notes_out,
         "settings": cfg,
     }
+
+
+PROCESS_WORDS = ("control", "405", "slope", "fit", "bleach", "background", "f0", "motion")
+
+
+def reprocess_saved(time_sec, sig_raw, ctl_raw, settings=None, old_dff=None, old_z=None):
+    """Re-run the pipeline on the saved, already-averaged signals (e.g. 1 sample/s) of a recording whose
+    original file is not loaded. The averaging has already removed sample-level spikes, so no median filter is
+    used. z-scores are put on the same footing as the originals, which were scaled with the full-rate SD: the
+    ratio of that SD to the SD of the saved dF/F (read from the old z vs old dF/F) is carried over."""
+    t = np.asarray(time_sec, dtype=float)
+    s = np.asarray(sig_raw, dtype=float)
+    c = np.asarray(ctl_raw, dtype=float)
+    good = np.isfinite(t) & np.isfinite(s) & np.isfinite(c)
+    if good.sum() < 100:
+        raise ValueError("Too few saved samples to re-process.")
+    dt = np.diff(t[good])
+    dt = dt[np.isfinite(dt) & (dt > 0)]
+    fs = 1.0 / float(np.median(dt))
+    cfg = dict(settings or {})
+    cfg["median_kernel_samples"] = 0
+    cfg["median_filter_sec"] = 0.0
+    res = process_photometry(s[good], c[good], fs, settings=cfg)
+    n = len(t)
+
+    def full(a):
+        out = np.full(n, np.nan)
+        a = np.asarray(a, dtype=float)
+        if a.size == int(good.sum()):
+            out[good] = a
+        return out
+
+    dff = full(res["dFF"])
+    z = full(res["z_dFF"])
+    scale = 1.0
+    if old_dff is not None and old_z is not None:
+        od, oz = np.asarray(old_dff, float), np.asarray(old_z, float)
+        ok = np.isfinite(od) & np.isfinite(oz)
+        if ok.sum() > 100 and np.nanstd(od[ok]) > 0:
+            a, b = np.polyfit(od[ok], oz[ok], 1)
+            r = np.corrcoef(od[ok], oz[ok])[0, 1]
+            if a > 0 and r > 0.9999:
+                ratio = (1.0 / a) / np.nanstd(od[ok])
+                if 1.0 <= ratio <= 100.0:
+                    scale = ratio
+    if scale != 1.0:
+        m, sd = np.nanmean(dff), np.nanstd(dff)
+        if sd > 0:
+            z = (dff - m) / (sd * scale)
+    win = float(res["settings"].get("long_term_smooth_sec", 1800.0))
+    tt = np.where(np.isfinite(t), t, 0.0)
+    return {
+        "fs": fs, "sig_filt": full(res["sig_filt"]), "ctl_filt": full(res["ctl_filt"]),
+        "ctl_fit": full(res["ctl_fit"]), "deltaF": full(res["deltaF"]), "F0_trace": full(res["F0_trace"]),
+        "dFF": dff, "z_dFF": z,
+        "dFF_30min_mean": rolling_mean_by_time(tt, dff, win, centered=True),
+        "z_dFF_30min_mean": rolling_mean_by_time(tt, z, win, centered=True),
+        "z_scale_ratio": scale, "res": res,
+    }

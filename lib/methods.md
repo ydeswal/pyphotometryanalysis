@@ -355,6 +355,35 @@ back to the Douglass pipeline and says so.
 
 ---
 
+## Changing the method after the analysis has run
+
+Any change under **Processing method** updates the loaded recordings at once. With the original files loaded,
+the whole analysis is re-run. Without them (an analysis opened from a `.pyphot` file saved without the
+originals), the saved 1-sample-per-second 465 and 405 signals are re-processed instead. They are averages of the
+full-rate samples, so no median filter is applied, and the z-score is put on the same footing as the full-rate
+original:
+
+$$z = \frac{x - \bar{x}}{k\,s_{1\,s}}, \qquad k = \frac{s_{full}}{s_{1\,s}} \text{ of the previous result}$$
+
+On test recordings this matched a full re-run to r ≥ 0.9998, with z-scores within 0.015 SD on average. A
+message under the Run button says how far the signal moved (correlation with the previous dF/F, and the mean
+change of the z-score).
+
+**Why the methods often look alike.** All three divide by a slow baseline and subtract the 405 fit only when it
+is valid. When the 405 fit is negative or the control moves against the signal (common in long recordings),
+none of them subtracts it, so they start from the same 465 signal and differ only in the slow baseline
+(bleaching). z-scoring, a 30-minute mean, and event-aligned graphs (each event minus its own pre-event mean) all
+remove most of that difference.
+
+## Saved analysis files
+
+A `.pyphot` file stores each recording once at 1 sample per second. Columns that are exact copies or exact
+rescalings of another (dF/F in %, ΔF/F0, z-score, hours, Unix time) are rebuilt when the file is opened; clock
+text is stored as numbers; signals as 32-bit floats (7 significant digits, error below 10⁻⁵ SD); time stamps as
+whole microseconds. This makes files about 7× smaller than before. API keys and passwords are never saved.
+
+---
+
 ## Custom baseline: what changes and what does not
 
 Re-normalising to a baseline stretch $B$ instead of the whole recording $W$ is a straight-line rescale:

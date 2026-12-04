@@ -174,7 +174,7 @@ def event_response(t, y, onsets, pre, post, renorm=(-200.0, 0.0), base=(-100.0, 
         d = post_v - pre_v
         return {"tax": tax, "curve": np.nanmean(mat, axis=0), "n": int(mat.shape[0]),
                 "pre": float(np.nanmean(pre_v)), "post": float(np.nanmean(post_v)), "delta": float(np.nanmean(d)),
-                "deltas": d, "kept": kept}
+                "deltas": d, "kept": kept, "mat": mat}
 
 
 def hourly_profile(t, y, clock_start, lights_on_h):
