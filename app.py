@@ -11,7 +11,7 @@ if str(LIB) in sys.path:
 sys.path.insert(0, str(LIB))
 _PP_MODULES = ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
                "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view",
-               "graph_help", "recording_tools", "ai_chat", "ana", "session_io", "fluctuation", "fluct_view")
+               "graph_help", "recording_tools", "ai_chat", "ana", "session_io", "crop", "updater", "fluctuation", "fluct_view")
 for _n in _PP_MODULES:
     _m = sys.modules.get(_n)
     _f = getattr(_m, "__file__", None) if _m is not None else None
@@ -20,6 +20,8 @@ for _n in _PP_MODULES:
 
 _PP_PRELOADED = {n for n in _PP_MODULES if n in sys.modules}
 import session_io
+import crop
+import updater
 session_io.install()
 import io
 import json
@@ -82,7 +84,7 @@ def _reload_changed_modules():
     import os
     order = ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
              "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view", "graph_help",
-             "recording_tools", "ai_chat", "session_io", "fluctuation", "fluct_view")
+             "recording_tools", "ai_chat", "session_io", "crop", "updater", "fluctuation", "fluct_view")
     stamps = sys.__dict__.setdefault("_pp_module_mtimes", {})
     changed = False
     for name in order:
@@ -529,39 +531,6 @@ def filter_visual_window(df, start_sec, end_sec):
     if start_sec is None or end_sec is None:
         return df
     return df[(df["time_sec"] >= start_sec) & (df["time_sec"] <= end_sec)].copy()
-
-
-def apply_crop_to_results(results, roi, start_sec, end_sec, recompute_stats=True):
-    """Physically crop every loaded recording and re-zero its time axis."""
-    out = []
-    for r in results:
-        df, offset = pc.crop_and_rezero(r["df"], start_sec, end_sec, rezero=True)
-        if df.empty:
-            continue
-        if recompute_stats and f"{roi}_dFF" in df.columns:
-            dff = pd.to_numeric(df[f"{roi}_dFF"], errors="coerce").to_numpy(float)
-            df[f"{roi}_z_dFF"] = pc.zscore(dff)
-        if "elapsed_hhmmss" in df.columns:
-            df["elapsed_hhmmss"] = [seconds_to_hms(x) for x in df["time_sec"]]
-        new = dict(r)
-        new["df"] = df
-        if r.get("digital_events"):
-            lo = float(start_sec) if start_sec is not None else -np.inf
-            hi = float(end_sec) if end_sec is not None else np.inf
-            new["digital_events"] = {
-                ch: t[(t >= lo) & (t <= hi)] - offset
-                for ch, t in r["digital_events"].items()
-            }
-        new["settings"] = dict(r.get("settings", {}))
-        new["settings"].update({
-            "cropped": True,
-            "crop_start_sec_original_timeline": start_sec,
-            "crop_end_sec_original_timeline": end_sec,
-            "time_offset_subtracted_sec": offset,
-            "zscore_recomputed_on_crop": bool(recompute_stats),
-        })
-        out.append(new)
-    return out
 
 
 def shift_events_for_crop(events, offset):
@@ -2024,6 +1993,7 @@ def _save_open_panel():
 
 
 with st.sidebar:
+    updater.panel()
     _save_open_panel()
     with st.expander("Inputs", expanded=True):
         st.session_state.setdefault("upload_gen", 0)
@@ -2349,53 +2319,11 @@ with st.sidebar:
         st.color_picker("Sliding mean z-score", value=DEFAULT_GRAPH_COLORS["z_smooth"], key="color_z_smooth")
         st.color_picker("Default range average line", value=DEFAULT_GRAPH_COLORS["range_average"], key="color_range_average")
 
-    with st.expander("Visual crop window", expanded=False):
-        use_window = st.checkbox(
-            "View only a time window",
-            value=False,
-            help="This only changes what you see on the webpage. It does not change the saved processed CSV.",
-        )
-        window_start_hms = st.text_input("Window start time (HH:MM:SS)", value="00:00:00")
-        window_end_hms = st.text_input("Window end time (HH:MM:SS)", value="07:30:00")
-        start_sec, start_err = parse_hms_to_seconds(window_start_hms, 0.0, "window start time")
-        end_sec, end_err = parse_hms_to_seconds(window_end_hms, 7.5 * 3600, "window end time")
-        if start_err:
-            st.error(start_err)
-        if end_err:
-            st.error(end_err)
-        if use_window and end_sec <= start_sec:
-            st.error("Window end time must be after start time.")
-
-    with st.expander("Crop recording and re-zero time", expanded=False):
-        st.caption(
-            "Unlike the visual crop above, this changes the data itself. "
-            "The crop start becomes 00:00:00 and downloads match the graphs."
-        )
-        crop_enabled = st.checkbox("Crop and re-zero", value=False, key="crop_enabled")
-        crop_start_hms = st.text_input(
-            "Crop start (HH:MM:SS)", value="24:00:00", key="crop_start",
-            help="Everything before this is discarded. This instant becomes 00:00:00.",
-        )
-        crop_end_hms = st.text_input(
-            "Crop end (HH:MM:SS, blank = end of recording)", value="", key="crop_end",
-        )
-        crop_start_sec, crop_start_err = parse_hms_to_seconds(crop_start_hms, 0.0, "crop start")
-        if crop_end_hms.strip():
-            crop_end_sec, crop_end_err = parse_hms_to_seconds(crop_end_hms, 0.0, "crop end")
-        else:
-            crop_end_sec, crop_end_err = None, ""
-        if crop_start_err:
-            st.error(crop_start_err)
-        if crop_end_err:
-            st.error(crop_end_err)
-        if crop_enabled and crop_end_sec is not None and crop_end_sec <= crop_start_sec:
-            st.error("Crop end must be after crop start.")
-        crop_recompute = st.checkbox(
-            "Recompute z-score on the cropped window", value=True, key="crop_recompute",
-            help="On: z-score describes the kept window. Off: keeps whole-session statistics.",
-        )
-        if crop_enabled:
-            st.success(f"{crop_start_hms} will be shown as 00:00:00.")
+    with st.expander("✂️ Crop to a time window", expanded=bool(st.session_state.get("crop_on") or st.session_state.get(
+            "_staged_before_crop") or st.session_state.get("_crop_files"))):
+        CROP = crop.panel(st.session_state.get("results", []), session_io.desktop(),
+                          clock_source=PROC_SETTINGS.get("clock_source", "auto"))
+    use_window, start_sec, end_sec = False, None, None
 
     with st.expander("Lickometer", expanded=False):
         _sb_ok, _sb_msg = _lickometer_status()
@@ -2572,6 +2500,10 @@ with st.sidebar:
 
             with st.container():
                 st.markdown(f"**Event / epoch {i + 1}: apply to**")
+                _tk = f"ev_target_recordings_{i}"
+                if _tk in st.session_state and not set(st.session_state[_tk] or []) <= set(recording_target_options):
+                    st.session_state[_tk] = [v for v in st.session_state[_tk] if v in recording_target_options] \
+                        or ["All recordings"]
                 target_recordings = st.multiselect(
                     "Apply to recording(s)",
                     options=recording_target_options,
@@ -2849,20 +2781,25 @@ if results:
     roi_name = detect_roi(results[0]["df"], roi_name)
 
 crop_offset_applied = 0.0
-if results and st.session_state.get("crop_enabled"):
-    _n_before = len(results)
-    results = apply_crop_to_results(
-        results, roi_name, crop_start_sec, crop_end_sec, recompute_stats=crop_recompute
-    )
-    crop_offset_applied = float(crop_start_sec or 0.0)
-    event_annotations = shift_events_for_crop(event_annotations, crop_offset_applied)
-    if not results:
-        st.error(
-            f"Crop from {crop_start_hms} removed all data from every recording. "
-            "Check that the crop start is inside the recording."
-        )
-    elif len(results) < _n_before:
-        st.warning(f"{_n_before - len(results)} recording(s) had no data inside the crop window.")
+CROP_NOTE = ""
+if results and CROP.get("on"):
+    _wins, _werr = crop.windows(results, CROP["start"], CROP["end"], CROP["kind"])
+    if _wins:
+        _n_before = len(results)
+        _fed_lo, _fed_hi = crop.clock_span(results, _wins)
+        results = crop.apply(results, _wins, roi_name, CROP["rezero"], CROP["recompute"])
+        FED_DATA = crop.filter_fed(FED_DATA, _fed_lo, _fed_hi)
+        _starts = {round(w[0], 3) for w in _wins.values()}
+        if CROP["rezero"] and len(_starts) == 1:
+            crop_offset_applied = float(next(iter(_starts)))
+            event_annotations = shift_events_for_crop(event_annotations, crop_offset_applied)
+        CROP_NOTE = (f"✂️ Cropped to {CROP['start'] or 'the start'} → {CROP['end'] or 'the end'}"
+                     + (" (clock restarted at 0)" if CROP["rezero"] else "") + ". Undo it in the sidebar.")
+        if not results:
+            st.error("The crop window removed all data from every recording. Check that it lies inside the "
+                     "recordings.")
+        elif len(results) < _n_before:
+            st.warning(f"{_n_before - len(results)} recording(s) had no data inside the crop window.")
 
 
 def _clock_offset_sec(lick_start, rec_settings):
@@ -3047,7 +2984,7 @@ else:
     z_range_h = int(720 * height_mult)
     dual_h = int(560 * height_mult)
 
-    st.success(f"Loaded {len(results)} recording(s).")
+    st.success(f"Loaded {len(results)} recording(s)." + (f"  \n{CROP_NOTE}" if CROP_NOTE else ""))
     c1, c2, c3, c4 = st.columns(4)
     max_duration = max(float(r["df"]["time_sec"].max()) for r in results)
     c1.metric("Recordings loaded", len(results))
@@ -3058,24 +2995,38 @@ else:
                    "regions), for example when the cable was being changed or the animal was handled. They are "
                    "blanked (or cut out) only on screen; the analysis and the downloaded CSV keep every sample.")
 
-    with st.expander("Current y-axis limits and visual window"):
+    if st.session_state.get("ui_level") not in th.LEVELS:
+        st.session_state["ui_level"] = st.session_state.get("_ui_last", th.LEVELS[0])
+    with st.container(key="lvl"):
+        st.segmented_control(
+            "Analysis level", th.LEVELS, key="ui_level", width="stretch", label_visibility="collapsed",
+            help="Simple: raw signals, dF/F and z-score with the sliding mean, feeding graphs and group means. "
+                 "Advanced: everything, including custom baselines, lights on/off, rhythms and fluctuations, "
+                 "actograms, meal statistics, signal checks, combining or cutting recordings and Ask AI.")
+    if st.session_state.get("ui_level") in th.LEVELS:
+        st.session_state["_ui_last"] = st.session_state["ui_level"]
+    th.note("<b>Simple</b>: raw signals, dF/F, z-score and sliding mean, feeding and group graphs. Switch to "
+            "<b>Advanced</b> for every other analysis." if th.is_simple() else
+            "<b>Advanced</b>: every analysis. <b>Simple</b> keeps only the basic graphs.")
+    with st.expander("Current y-axis limits and crop"):
         st.json({
             "auto_limits": {k: list(v) if v else None for k, v in auto.items()},
             "active_limits_after_manual_override": {k: list(v) if v else None for k, v in manual_limits.items()},
-            "visual_window": [seconds_to_hms(start_sec), seconds_to_hms(end_sec)] if use_window else "full recording",
-            "note": "Visual window affects only webpage display, not downloaded processed CSV files.",
+            "crop": CROP_NOTE or "none (full recordings)",
         })
 
     th.explain("About the graphs",
                "Scroll-wheel zoom is turned off so the page scrolls normally. Use **Graph display → Graph size** "
-               "or **Maximize one graph only** for a larger view.\n\nThe visual crop, hidden regions and event "
+               "or **Maximize one graph only** for a larger view.\n\nThe crop window (sidebar) applies to every graph and "
+               "table. Hidden regions and event "
                "lines change only what is drawn on this page, not the downloaded processed CSV.")
 
-    display_mode = st.radio(
+    display_mode = th.level_radio(
         "Display", ["One recording at a time", "Side-by-side graphs", "Feeding (FED3)", "Group analysis",
                     "Combine or cut recordings"],
+        ["One recording at a time", "Side-by-side graphs", "Feeding (FED3)", "Group analysis"],
+        "display_mode",
         horizontal=True,
-        key="display_mode",
         help=("Side-by-side: 2-6 graphs of your choice, from any recordings, next to each "
               "other, with peak/trough tools and the time ruler in every graph."),
     )
@@ -3126,16 +3077,18 @@ else:
         _base_df = apply_visual_exclusions(full_df, roi_name, visual_exclusions, mode=exclusion_mode_code)
         _view_key = f"view_{idx}_{safe_name(result['name'])}"
         if not focus_mode:
-            view = st.radio(
+            view = th.level_radio(
                 "View", ["Overview", "Custom baseline", "Lights on/off", "Raw channels", "Main dFF",
                          "Z-score sliding mean", "Z-score range analysis", "Data preview", "Settings", "Methods & math"],
-                horizontal=True, key=_view_key,
-                label_visibility="collapsed",
+                ["Overview", "Raw channels", "Main dFF", "Z-score sliding mean", "Data preview", "Methods & math"],
+                _view_key, horizontal=True, label_visibility="collapsed",
             )
         if st.session_state.get(_view_key) == "Custom baseline":
             bl_cfg = baseline_view.controls(_bkey, _base_df, roi_name, rec_clock)
         else:
             bl_cfg = baseline_view.current_cfg(_bkey, _base_df, rec_clock)
+        if th.is_simple():
+            bl_cfg = dict(bl_cfg, on=False)
         rec_limits = manual_limits
         if bl_cfg["on"]:
             _bl_stats = baseline_view.stats_for(_base_df, roi_name, bl_cfg)
@@ -3674,8 +3627,9 @@ else:
         width="stretch",
     )
 
-    with _ai_slot:
-        _ai_chat_panel(results, display_mode)
+    if not th.is_simple():
+        with _ai_slot:
+            _ai_chat_panel(results, display_mode)
 
 
 th.footer()

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import re
+import zlib
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -415,9 +418,12 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
     for i, r in enumerate(results):
         guess = fed3.guess_animal(r["name"], animals, (r.get("settings") or {}).get("subject_ID", ""))
         opts = ["(none)"] + animals
+        mk = "fed_map_" + re.sub(r"[^A-Za-z0-9_]+", "_", rec_names[i])
+        if mk in st.session_state and st.session_state[mk] not in opts:
+            del st.session_state[mk]
         a = mcols[i % len(mcols)].selectbox(rec_names[i], opts,
                                             index=opts.index(guess) if guess in opts else 0,
-                                            key=f"fed_map_{i}")
+                                            key=mk)
         if a != "(none)":
             if a in rec_of:
                 st.warning(f"Two recordings are matched to {a}; the second is used.")
@@ -448,9 +454,11 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
 
     groups = _group_editor(animals, results, rec_of)
 
-    view = st.radio("Feeding view", ["Photometry above, food below", "One graph: signal + eating",
-                                     "Aligned to eating", "All animals", "FED health"],
-                    horizontal=True, key="fed_view",
+    view = th.level_radio("Feeding view", ["Photometry above, food below", "One graph: signal + eating",
+                                           "Aligned to eating", "All animals", "FED health"],
+                          ["Photometry above, food below", "One graph: signal + eating", "Aligned to eating",
+                           "All animals"], "fed_view",
+                          horizontal=True,
                     help="FED health: when each FED was jammed, disconnected, had a blocked poke or an "
                          "SD-card error, restarted, or sent an email alert (FED3 controller 2.0).")
 
@@ -761,7 +769,7 @@ def _group_editor(animals, results, rec_of):
         st.caption("Give each animal a group label (e.g. p / np, or Control / Drug). The **All animals** and "
                    "**Aligned to eating** views then show each group's mean ± SEM, with every animal still "
                    "available. Labels typed under Group analysis appear here until you change them.")
-        ed = st.data_editor(base, key=f"fed_grp_ed_{ss.get('fed_grp_ver', 0)}", hide_index=True, width="stretch",
+        ed = st.data_editor(base, key=f"fed_grp_ed_{ss.get('fed_grp_ver', 0)}_{zlib.crc32('|'.join(map(str, animals)).encode()) % 10 ** 8}", hide_index=True, width="stretch",
                             disabled=["animal"],
                             column_config={"animal": st.column_config.TextColumn("Animal (FED ID)"),
                                            "group": st.column_config.TextColumn("Group")})

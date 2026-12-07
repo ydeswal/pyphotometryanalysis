@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import io
 
+import zlib
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -22,6 +24,7 @@ _SIG = "#0072B2"
 _FED = "#b45309"
 _DARK = "rgba(15,23,42,0.055)"
 
+SIMPLE_VIEWS = ["Combined (group mean)", "Each recording", "Heatmap", "Average response ± SEM"]
 VIEWS = ["Combined (group mean)", "Each recording", "Heatmap", "Quantify groups (time windows)",
          "Average response ± SEM", "Lights on/off transitions", "Daily rhythm (ZT, cosinor)",
          "Fluctuation & ultradian rhythm",
@@ -102,12 +105,13 @@ def axis_labeler(alignment, ref_clock, lights_on=None):
 
 
 _SAME_START = [False]
+_REF_OFFSET = [0.0]
 
 
 def ticks(alignment, x0, x1, ref_clock, lights_on=None):
     step = _nice_step(x1 - x0)
     if alignment.startswith("Clock"):
-        return gt.axis_ticks(x0, x1, ref_clock)
+        return gt.axis_ticks(x0, x1, ref_clock, rec_offset=_REF_OFFSET[0])
     if alignment.startswith("Time since recording") and _SAME_START[0] and ref_clock is not None \
             and gt.TIME_LABELS != "Recording time":
         vals, labs = gt.axis_ticks(x0, x1, ref_clock)
@@ -735,22 +739,58 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
                 row[k] = bool(prev[k]) if k == "include" else str(prev[k])
         rows.append(row)
     base_df = pd.DataFrame(rows)
+    names_sig = zlib.crc32("|".join(base_df["recording"]).encode()) % 10 ** 8
     with st.expander("Recordings, animals and groups", expanded=len(results) <= 8):
-        st.caption("Untick a recording to leave it out. Give recordings a **group** label to compare conditions "
-                   "or days (e.g. Day 1 / Day 7, or Control / Drug). The same animal in two groups is compared "
-                   "as a paired design.")
-        opts = sorted(set(animals) | set(base_df["animal"]))
-        ed = st.data_editor(base_df, key=f"grp_editor_{ss.get('grp_editor_ver', 0)}", hide_index=True,
+        st.caption("Untick a recording to leave it out. Type any **animal** name (click a cell and type) and a "
+                   "**group** label to compare conditions or days (e.g. Day 1 / Day 7, or Control / Drug). "
+                   "Recordings with the same animal name in one group are averaged as one animal; the same animal "
+                   "in two groups is compared as a paired design.")
+        if animals:
+            st.caption("FED3 IDs found: " + ", ".join(f"`{a}`" for a in animals) + ". Use these names to link "
+                       "a recording to its FED3 data.")
+        ed = st.data_editor(base_df, key=f"grp_editor_{ss.get('grp_editor_ver', 0)}_{names_sig}", hide_index=True,
                             width="stretch",
                             disabled=["recording"],
                             column_config={
                                 "include": st.column_config.CheckboxColumn("Use", width="small"),
                                 "recording": st.column_config.TextColumn("Recording"),
-                                "animal": st.column_config.SelectboxColumn("Animal (FED ID)", options=opts),
+                                "animal": st.column_config.TextColumn(
+                                    "Animal", help="Any name. Recordings of the same mouse should share it."),
                                 "group": st.column_config.TextColumn("Group"),
                             })
-    ss["grp_assign"] = {str(r["recording"]): {"include": bool(r["include"]), "animal": str(r["animal"]),
-                                              "group": str(r["group"])} for _, r in ed.iterrows()}
+        ed = ed.copy()
+        ed["animal"] = [(str(a).strip() if a is not None and str(a).strip() not in ("", "nan", "None") else
+                         str(r)) for a, r in zip(ed["animal"], ed["recording"])]
+        ed["group"] = [(str(g).strip() if g is not None and str(g).strip() not in ("", "nan", "None") else "All")
+                       for g in ed["group"]]
+        inc = ed[ed["include"].astype(bool)]
+        dup_same = inc[inc.duplicated(["animal", "group"], keep=False)]
+        if not dup_same.empty:
+            lines = [f"**{a}** in group **{g}**: " + ", ".join(f"`{x}`" for x in d["recording"])
+                     for (a, g), d in dup_same.groupby(["animal", "group"], sort=False)]
+            th.note("These recordings share an animal name inside one group, so they are averaged as <b>one "
+                    "animal</b>. If they are different mice, give them different names:<br>"
+                    + "<br>".join(lines), kind="warn")
+        paired = inc.groupby("animal")["group"].nunique()
+        paired = paired[paired > 1]
+        if len(paired):
+            st.caption("Paired (same animal in more than one group): " + ", ".join(f"`{a}`" for a in paired.index)
+                       + ". If these are different mice, rename them.")
+        if animals:
+            unmatched = sorted(set(inc["animal"]) - {str(a) for a in animals})
+            if unmatched:
+                st.caption("Not linked to FED3 data (name is not a FED3 ID): " +
+                           ", ".join(f"`{a}`" for a in unmatched))
+        if st.button("Reset names and groups", key="grp_reset",
+                     help="Forget the names and groups typed for these recordings and start again from the "
+                          "names guessed from the file names."):
+            for n in base_df["recording"]:
+                ss.get("grp_assign", {}).pop(str(n), None)
+            ss["grp_editor_ver"] = int(ss.get("grp_editor_ver", 0)) + 1
+            st.rerun()
+    ss["grp_assign"] = {**(ss.get("grp_assign") or {}),
+                        **{str(r["recording"]): {"include": bool(r["include"]), "animal": str(r["animal"]),
+                                                 "group": str(r["group"])} for _, r in ed.iterrows()}}
     ed = ed[ed["include"]]
     if ed.empty:
         st.warning("No recording selected.")
@@ -775,7 +815,8 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
     med_dur = float(np.median(durations)) if durations else 0.0
     no_clock = [n for n, v in clock_starts.items() if v is None]
     starts_differ = spread > max(60.0, 0.05 * med_dur) or bool(no_clock)
-    pick_on = st.toggle("Custom baseline: drag across the graph (same stretch of the time axis for every "
+    pick_on = False if th.is_simple() else st.toggle(
+                        "Custom baseline: drag across the graph (same stretch of the time axis for every "
                         "recording)", key="grp_bl_pick_on",
                         help="Every recording is normalised to the same stretch of the time axis, chosen by dragging "
                              "across the graph or typing it. Show your baseline, the whole recording, or both on one "
@@ -860,7 +901,7 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
                    f"These recordings started at different clock times ({gt.fmt12(min(cs_known), 0, date=False)} "
                    f"to {gt.fmt12(max(cs_known), 0, date=False)}), so on a clock axis they sit side by side. "
                    "Choose **Time since recording start** to put every start at 0.")
-    view = st.radio("Group view", VIEWS, horizontal=True, key="grp_view")
+    view = th.level_radio("Group view", VIEWS, SIMPLE_VIEWS, "grp_view", horizontal=True)
 
     span_guess = max(durations) if durations else 3600.0
     with st.expander("More settings", expanded=False):
@@ -967,6 +1008,7 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
     ref = ga.reference_clock(fed_members)
     st.session_state["grp_ref"] = ref
     _starts = [m["cs"] for m in members if m.get("cs") is not None]
+    _REF_OFFSET[0] = (ref - min(_starts)).total_seconds() if (_starts and ref is not None) else 0.0
     _SAME_START[0] = bool(_starts) and len(_starts) == len(members) and \
         (max(_starts) - min(_starts)).total_seconds() <= 120
     bl_end, bl_resp = None, None

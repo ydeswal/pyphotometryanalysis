@@ -54,8 +54,14 @@ get_uv() {
 }
 
 remote_sha() {
-  curl -fsS --max-time 8 -H "Accept: application/vnd.github.sha" \
-    "https://api.github.com/repos/$REPO/commits/$BRANCH" 2>/dev/null
+  local s
+  s="$(curl -fsS --max-time 8 -H "Accept: application/vnd.github.sha" \
+    "https://api.github.com/repos/$REPO/commits/$BRANCH" 2>/dev/null)"
+  if ! printf '%s' "$s" | grep -Eq '^[0-9a-f]{40}$'; then
+    s="$(curl -fsSL --max-time 8 "https://github.com/$REPO/commits/$BRANCH.atom" 2>/dev/null \
+      | grep -Eo 'Commit/[0-9a-f]{40}' | head -1 | cut -d/ -f2)"
+  fi
+  printf '%s' "$s" | grep -Eq '^[0-9a-f]{40}$' && printf '%s' "$s"
 }
 
 update_code() {
@@ -74,7 +80,9 @@ update_code() {
   fi
   say "Downloading the latest version of the app..."
   tmp="$(mktemp -d)"
-  if ! curl -fsSL --max-time 300 -o "$tmp/code.zip" "https://codeload.github.com/$REPO/zip/refs/heads/$BRANCH"; then
+  local url="https://codeload.github.com/$REPO/zip/refs/heads/$BRANCH"
+  [ -n "$sha" ] && url="https://codeload.github.com/$REPO/zip/$sha"
+  if ! curl -fsSL --max-time 300 -o "$tmp/code.zip" "$url"; then
     rm -rf "$tmp"
     [ -f "$HOME_DIR/app/app.py" ] && { echo "Download failed; using the installed version."; return 0; }
     fail "Could not download the app. Check the internet connection and try again."
@@ -198,6 +206,16 @@ REQ="$1"
 if [ -f "$H/server.pid" ]; then
   read -r PID PORT < "$H/server.pid"
   if [ -n "$PID" ] && ps -p "$PID" -o command= 2>/dev/null | grep -q "PyPhotometry Analysis/venv"; then
+    . "$H/app/create_mac_app.command" --functions-only 2>/dev/null
+    NEW="$(remote_sha 2>/dev/null)"
+    if [ -n "$NEW" ] && [ "$NEW" != "$(cat "$H/version" 2>/dev/null)" ]; then
+      kill "$PID" 2>/dev/null
+      for _ in $(seq 1 40); do kill -0 "$PID" 2>/dev/null || break; sleep 0.25; done
+      rm -f "$H/server.pid"
+      [ -n "$REQ" ] && printf '%s' "$REQ" > "$H/open_request"
+      open -a Terminal "$H/start.command"
+      exit 0
+    fi
     Q=""
     if [ -n "$REQ" ] && [ -f "$REQ" ]; then
       Q="?open=$("$H/venv/bin/python" -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1]))' "$REQ")"
@@ -353,6 +371,9 @@ Double-click its icon on your Desktop to start it. It checks for updates every t
 }
 
 case "$MODE" in
+  --functions-only)
+    return 0 2>/dev/null || exit 0
+    ;;
   --update)
     mkdir -p "$HOME_DIR"
     get_uv

@@ -4,6 +4,15 @@ cd /d "%~dp0"
 title pyPhotometry analysis
 echo Folder: %CD%
 echo.
+echo Checking for updates...
+powershell -NoProfile -ExecutionPolicy Bypass -File "lib\update_windows.ps1"
+if exist "run_local.bat.new" (
+  copy /y "run_local.bat.new" "run_local.bat" >nul
+  del "run_local.bat.new"
+  start "" "%~f0"
+  exit
+)
+echo.
 
 set "PY="
 for %%V in (3.13 3.12 3.11 3.14) do (

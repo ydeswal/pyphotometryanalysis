@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import warnings
 from pathlib import Path
 
@@ -1507,3 +1508,89 @@ def reprocess_saved(time_sec, sig_raw, ctl_raw, settings=None, old_dff=None, old
         "z_dFF_30min_mean": rolling_mean_by_time(tt, z, win, centered=True),
         "z_scale_ratio": scale, "res": res,
     }
+
+
+def crop_ppd_file(src, dst, start_sec=None, end_sec=None, clock_source="auto"):
+    """Write a new .ppd holding only [start_sec, end_sec] of `src` (seconds on the app's time axis).
+
+    The samples are copied unchanged; the header gets the new start and end times, so the new file starts at
+    00:00:00 and keeps the true clock time. Returns a dict describing the new file."""
+    src, dst = Path(src), Path(dst)
+    with open(src, "rb") as f:
+        header_size = int.from_bytes(f.read(2), "little")
+        header = parse_header_bytes(f.read(header_size))
+    buf = np.fromfile(src, dtype=np.uint8, offset=2 + header_size)
+    fs = float(header["sampling_rate"])
+    mode = str(header.get("mode", "")).strip()
+    n_analog = _header_int(header, "n_analog_channels", "n_analog_signals", default=2)
+    words = 2 * n_analog if ("pulsed" in mode.lower() and _parse_version(header.get("version", "0.0.0")) >= (1, 1)) \
+        else n_analog
+    layout = _pc_layout(header, buf, words, fs)
+    if layout is not None:
+        bps, wps, _ = layout
+        n_file = len(buf) // bps
+        rec = np.frombuffer(buf[: n_file * bps], dtype=np.dtype({
+            "names": ["w", "t"], "formats": [("<u2", (wps,)), "<f8"], "offsets": [0, 2 * wps], "itemsize": bps}))
+        frames, pc_t = rec["w"], rec["t"]
+    else:
+        bps = 2 * words
+        n_file = len(buf) // bps
+        frames = np.frombuffer(buf[: n_file * bps], dtype="<u2").reshape(-1, words)
+        pc_t = None
+    keep, _, _, _ = clean_samples(frames, pc_t, fs, (header.get("pc_clock") or {}).get("utc_offset_s"))
+    idx = np.flatnonzero(keep) if keep is not None else np.arange(n_file)
+    clock = build_clock_model(header, fs, idx.size, None if pc_t is None else pc_t[idx], clock_source=clock_source)
+    t = ppd_time_axis(clock, idx.size)
+    sel = np.ones(idx.size, bool)
+    if start_sec is not None:
+        sel &= t >= float(start_sec)
+    if end_sec is not None:
+        sel &= t <= float(end_sec)
+    if not sel.any():
+        raise ValueError(f"{src.name}: no samples between the crop start and end.")
+    raw_idx = idx[sel]
+    t0, t1 = float(t[sel][0]), float(t[sel][-1])
+    new = dict(header)
+    start_local = _parse_local(clock.get("start_local"))
+    if start_local is not None:
+        new_start = start_local + pd.Timedelta(seconds=t0)
+        new["date_time"] = new_start.isoformat(timespec="milliseconds")
+        new["end_time"] = (start_local + pd.Timedelta(seconds=t1 + 1.0 / fs)).isoformat(timespec="milliseconds")
+    else:
+        new_start = None
+    new["n_samples"] = int(raw_idx.size)
+    new["duration_s"] = round(raw_idx.size / fs, 3)
+    if pc_t is not None:
+        cs = dict(new.get("clock_summary") or {})
+        cs["first_sample_unix"] = float(pc_t[raw_idx[0]])
+        cs["last_sample_unix"] = float(pc_t[raw_idx[-1]])
+        new["clock_summary"] = cs
+        pcc = dict(new.get("pc_clock") or {})
+        if pcc:
+            pcc["anchor_unix_s"] = float(pc_t[raw_idx[0]])
+            off = pcc.get("utc_offset_s")
+            if off is not None:
+                pcc["anchor_local_time"] = (pd.Timestamp(float(pc_t[raw_idx[0]]) + float(off), unit="s")
+                                            .isoformat())
+            new["pc_clock"] = pcc
+    new["cropped_from"] = {"file": src.name, "start_sec": round(t0, 4), "end_sec": round(t1, 4)}
+    hb = json.dumps(new).encode("utf-8")
+    if len(hb) >= 65536:
+        raise ValueError("The header is too long to write.")
+    body = buf[: n_file * bps].reshape(n_file, bps)[raw_idx]
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with open(dst, "wb") as f:
+        f.write(len(hb).to_bytes(2, "little"))
+        f.write(hb)
+        f.write(np.ascontiguousarray(body).tobytes())
+    return {"path": dst, "start_sec": t0, "end_sec": t1, "n_samples": int(raw_idx.size), "new_start": new_start}
+
+
+def cropped_ppd_name(src, new_start):
+    """'Group 3_P1-2026-11-28-120830.ppd' + new start -> 'Group 3_P1-2026-11-28-122830.ppd'."""
+    stem = Path(src).stem
+    m = re.match(r"^(.*?)-\d{4}-\d{2}-\d{2}-\d{6}$", stem)
+    base = m.group(1) if m else stem + "_cropped"
+    if new_start is None:
+        return base + "_cropped.ppd"
+    return f"{base}-{pd.Timestamp(new_start):%Y-%m-%d-%H%M%S}.ppd"

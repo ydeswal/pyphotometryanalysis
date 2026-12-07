@@ -207,6 +207,17 @@ section[data-testid="stSidebar"] > div { padding-top: 1rem; }
 .pp-note.warn { border-color:#fde7c2; border-left-color:#d97706; background:#fffbf2; color:#78350f !important; }
 .pp-note.ok   { border-color:#c9eedd; border-left-color:#059669; background:#f2fbf7; color:#064e3b !important; }
 .pp-note b, .pp-note code { color: inherit !important; background: transparent !important; }
+.st-key-lvl button {
+  min-height: 3.1rem !important; font-size: 1.08rem !important; font-weight: 600 !important;
+  letter-spacing: 0.01em;
+}
+.st-key-lvl button p { font-size: 1.08rem !important; font-weight: 600 !important; }
+.st-key-lvl button[aria-checked="true"], .st-key-lvl button[kind="segmented_controlActive"] {
+  background: #2563eb !important; color: #ffffff !important; border-color: #2563eb !important;
+}
+.st-key-lvl button[aria-checked="true"] p, .st-key-lvl button[kind="segmented_controlActive"] p {
+  color: #ffffff !important;
+}
 
 /* =========================================================================
    5. FORM CONTROLS
@@ -504,3 +515,21 @@ def style_figure(fig, height=None, showlegend=True):
         fig.update_layout(height=height)
     fig.update_layout(showlegend=showlegend)
     return fig
+
+
+LEVELS = ["Simple", "Advanced"]
+
+
+def is_simple():
+    v = st.session_state.get("ui_level")
+    if v not in LEVELS:
+        v = st.session_state.get("_ui_last", LEVELS[0])
+    return v == LEVELS[0]
+
+
+def level_radio(label, options, simple_options, key, **kw):
+    """A radio that offers only `simple_options` in Simple mode (all `options` in Advanced)."""
+    opts = [o for o in options if o in simple_options] if is_simple() else list(options)
+    if st.session_state.get(key) not in opts:
+        st.session_state.pop(key, None)
+    return st.radio(label, opts, key=key, **kw)

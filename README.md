@@ -16,13 +16,14 @@ rhythms and group comparisons.
 4. Double-click **PyPhotometry Analysis** on your Desktop. A Terminal window shows what it is doing, and the app opens
    in your browser. Keep that window open while you work; close it to stop the app.
 
-The app checks GitHub for a newer version every time you open it and updates itself. Everything lives in
+The app checks GitHub for a newer version every time you click its icon (also when it is already running) and
+updates itself; the sidebar shows the version and an **Update now** button when a newer one exists. Everything lives in
 `~/Library/Application Support/PyPhotometry Analysis`; delete that folder and the Desktop icon to remove it.
 
 ## Run on Windows
 
 1. Install Python 3.13 from <https://www.python.org/downloads/windows/> and tick *Add python.exe to PATH*.
-2. Double-click **run_local.bat**.
+2. Double-click **run_local.bat**. It updates itself from GitHub each time it starts.
 
 ## Use
 
@@ -30,6 +31,14 @@ Drag one ZIP with the `.ppd` recordings and the FED3 folder into **Upload files 
 Files are sorted and the analysis starts by itself. Every graph has a **How to read this graph** button that
 explains the colours, and a **Sliding mean** switch with its own window; the default for all graphs is in the
 sidebar under *Graph display*. The maths is under **Methods & math** in the app.
+
+**Simple / Advanced** (the big switch above the graphs): Simple shows the raw signals, dF/F, z-score with its sliding
+mean, the feeding graphs and group means; Advanced adds everything else (custom baselines, lights on/off, rhythms and
+fluctuations, actograms, meal statistics, signal checks, combining or cutting recordings, Ask AI).
+
+**✂️ Crop to a time window** (sidebar) cuts every graph and table to the same window. Type the time since the start
+(`0:30:00`, `1h30m`) or a clock time (`2:30 PM`, `11/29 2:30 PM`). Keep the original times or restart the clock at 0,
+undo with one click, or **Make new files**: new `.ppd` files holding only the window, starting at 00:00:00.
 
 ## Save and reopen an analysis
 
