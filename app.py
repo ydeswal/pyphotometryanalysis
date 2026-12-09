@@ -3058,6 +3058,7 @@ else:
     if display_mode == "One recording at a time" and results:
         render_shared_notes(results)
 
+    st.session_state["_bl_all_keys"] = [f"bl{i}_{safe_name(r['name'])}" for i, r in enumerate(results, start=1)]
     for idx, result in enumerate(results if display_mode == "One recording at a time" else [], start=1):
         full_df = result["df"]
         view_df = filter_visual_window(full_df, start_sec, end_sec) if use_window else full_df
@@ -3076,19 +3077,20 @@ else:
         _bkey = f"bl{idx}_{safe_name(result['name'])}"
         _base_df = apply_visual_exclusions(full_df, roi_name, visual_exclusions, mode=exclusion_mode_code)
         _view_key = f"view_{idx}_{safe_name(result['name'])}"
+        if st.session_state.get(_view_key) == "Custom baseline":
+            st.session_state[_view_key] = "Normalisation"
         if not focus_mode:
             view = th.level_radio(
-                "View", ["Overview", "Custom baseline", "Lights on/off", "Raw channels", "Main dFF",
+                "View", ["Overview", "Normalisation", "Lights on/off", "Raw channels", "Main dFF",
                          "Z-score sliding mean", "Z-score range analysis", "Data preview", "Settings", "Methods & math"],
-                ["Overview", "Raw channels", "Main dFF", "Z-score sliding mean", "Data preview", "Methods & math"],
+                ["Overview", "Normalisation", "Raw channels", "Main dFF", "Z-score sliding mean", "Data preview",
+                 "Methods & math"],
                 _view_key, horizontal=True, label_visibility="collapsed",
             )
-        if st.session_state.get(_view_key) == "Custom baseline":
+        if st.session_state.get(_view_key) == "Normalisation":
             bl_cfg = baseline_view.controls(_bkey, _base_df, roi_name, rec_clock)
         else:
             bl_cfg = baseline_view.current_cfg(_bkey, _base_df, rec_clock)
-        if th.is_simple():
-            bl_cfg = dict(bl_cfg, on=False)
         rec_limits = manual_limits
         if bl_cfg["on"]:
             _bl_stats = baseline_view.stats_for(_base_df, roi_name, bl_cfg)
@@ -3106,11 +3108,11 @@ else:
                     rec_limits["z_dFF"] = finite_limits(view_df[f"{roi_name}_z_dFF"])
                 if not str(manual_dff).strip() and f"{roi_name}_dFF_percent" in view_df:
                     rec_limits["dFF"] = finite_limits(view_df[f"{roi_name}_dFF_percent"])
-                if st.session_state.get(_view_key) != "Custom baseline":
+                if st.session_state.get(_view_key) != "Normalisation":
                     a_, b_ = bl_cfg["base"]
-                    st.caption(f"z and dF/F below are normalised to **your baseline** "
+                    st.caption(f"z and dF/F below are normalised to **your period** "
                                f"({gt.fmt_hms(a_, 0)} → {gt.fmt_hms(b_, 0)}, blue band). Change or undo it in "
-                               "**Custom baseline**.")
+                               "**Normalisation**.")
 
         def show(fig, kind):
             if bl_cfg.get("on"):
@@ -3242,7 +3244,7 @@ else:
                 )
             continue
 
-        if view == "Custom baseline":
+        if view == "Normalisation":
             baseline_view.explorer(_base_df, roi_name, bl_cfg, _bkey, rec_clock, height=int(460 * height_mult))
             graph_help.show("custom_baseline")
             if bl_cfg.get("base") is not None:

@@ -68,10 +68,15 @@ HELP = {
     "custom_baseline": dict(
         what="The whole recording, normalised either to all of it or to a stretch you choose (the custom "
              "baseline).",
-        colours=["grey line = normalised to the whole recording", "blue line = normalised to your custom baseline",
-                 "blue band = the baseline you chose", "amber band = the response window",
-                 "dotted line = 0"],
-        read=["Drag across a quiet stretch: it becomes 0, and everything else is shown as change from it.",
+        colours=["grey line = the original, z-scored to the whole recording",
+                 "blue line = the whole recording z-scored to your period",
+                 "blue band and pale line = your period (the mean and SD come from here)",
+                 "amber band = the response window", "dotted line = 0"],
+        read=["Drag across a stretch: it becomes the reference (its mean = 0, its SD = 1) and the whole recording "
+              "is re-scaled to it.",
+              "Side by side puts the original and the new graph next to each other; zooming one zooms both.",
+              "Every other graph of this recording (Overview, Main dFF, ...) uses the same normalisation until you "
+              "switch back to Whole recording. 'Use this period for every recording' copies it to the others.",
               "On one graph, blue and grey have exactly the same shape. A custom baseline never changes the "
               "signal, only the numbers on the y axis: it moves the zero (to your baseline) and, for z, stretches "
               "the scale by (SD of the whole recording ÷ SD of the baseline).",

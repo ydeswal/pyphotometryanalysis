@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
 
 import baseline as bl
@@ -14,7 +15,7 @@ BAND = "rgba(37, 99, 235, 0.13)"
 RESP = "rgba(245, 158, 11, 0.14)"
 WHOLE_C = "#94a3b8"
 CUSTOM_C = "#0072B2"
-MODES = ["Whole recording", "Custom baseline", "Both on one graph"]
+MODES = ["Whole recording", "Custom baseline", "Both on one graph", "Side by side"]
 OLD_MODES = {"My baseline": MODES[1], "Compare both": MODES[2]}
 SCALES = ["Baseline SD", "Whole-recording SD"]
 PRESETS = ["Drag on the graph or type the times", "The X min before a time", "The X min before lights off",
@@ -107,13 +108,14 @@ def _window_vals(vals, a_name, b_name, clock_start):
 def _cfg(key, vals, t_min, t_max, clock_start):
     base = _window_vals(vals, "a", "b", clock_start)
     resp = _window_vals(vals, "ra", "rb", clock_start)
+    resp_set = resp is not None
     if base is not None and resp is None:
         ln = base[1] - base[0]
         resp = (base[1], min(t_max, base[1] + max(ln, 60.0)))
     mode = OLD_MODES.get(vals.get("mode"), vals.get("mode", MODES[0]))
     sm = _parse_time(vals.get("sm_w", ""), None) if vals.get("sm_on") else None
     return {"key": key, "mode": mode, "signal": vals.get("sig", "z-score"), "drag": vals.get("drag", "Baseline"),
-            "base": base, "resp": resp, "t_min": t_min, "t_max": t_max,
+            "base": base, "resp": resp, "resp_set": resp_set, "t_min": t_min, "t_max": t_max,
             "scale": vals.get("scale", SCALES[0]), "smooth_s": float(sm) if sm and sm > 0 else 0.0,
             "sm_sig": bool(vals.get("sm_sig", True)),
             "on": bool(base is not None and mode != MODES[0])}
@@ -135,8 +137,10 @@ def controls(key, df, roi, clock_start=None):
     with st.container(border=True):
         top = st.columns([2.8, 1.3, 1.7])
         top[0].radio("Normalisation", MODES, horizontal=True, key=_k(key, "mode"),
-                     help="Whole recording: as computed over the whole recording. Custom baseline: 0 = the mean of "
-                          "the stretch you chose. Both on one graph: the two versions drawn on the same axes.")
+                     help="Whole recording: the original, z-scored over the whole recording. Custom baseline: the "
+                          "whole recording z-scored to the period you pick (its mean = 0, its SD = 1). Both on one "
+                          "graph: the two drawn on the same axes. Side by side: the original next to the new one. "
+                          "Every other graph of this recording follows this choice.")
         top[1].radio("Show", ["z-score", "dF/F"], horizontal=True, key=_k(key, "sig"))
         top[2].radio("Dragging on the graph sets", ["Baseline", "Response window"], horizontal=True,
                      key=_k(key, "drag"))
@@ -192,6 +196,19 @@ def controls(key, df, roi, clock_start=None):
         _save(key)
         cfg = _cfg(key, dict(_store(key)), t_min, t_max, clock_start)
         base, resp = cfg["base"], cfg["resp"]
+        others = [k for k in st.session_state.get("_bl_all_keys", []) if k != key]
+        if base is not None and others:
+            bc = st.columns([1.6, 3])
+            if bc[0].button("Use this period for every recording", key=_k(key, "toall"),
+                            help="Copies the period (as typed: a clock time such as 2:05 PM means the same moment "
+                                 "of the day in each recording), the normalisation and the z unit to every loaded "
+                                 "recording."):
+                vals = {n: st.session_state.get(_k(key, n), DEFAULTS[n]) for n in ("a", "b", "ra", "rb", "mode",
+                                                                                    "scale", "sig")}
+                for k in others:
+                    st.session_state.setdefault(_k(k, "store"), dict(DEFAULTS)).update(vals)
+                    st.session_state[_k(k, "pending")] = dict(vals)
+                bc[1].success(f"Applied to {len(others)} other recording(s).")
         if (st.session_state.get(_k(key, "a")) or st.session_state.get(_k(key, "b"))) and base is None:
             st.caption(":red[Baseline times not understood: use H:MM:SS (recording time) or a clock time with "
                        "AM/PM.]")
@@ -241,7 +258,7 @@ def shade(fig, cfg):
     if not cfg or cfg.get("base") is None:
         return fig
     bands = [(cfg["base"], BAND)]
-    if cfg.get("resp") is not None and cfg.get("mode") != MODES[0]:
+    if cfg.get("resp") is not None and cfg.get("resp_set") and cfg.get("mode") != MODES[0]:
         bands.append((cfg["resp"], RESP))
     for (a, b), fill in bands:
         try:
@@ -286,44 +303,60 @@ def explorer(df, roi, cfg, key, clock_start=None, height=460):
         custom = bl.z_to_baseline(y, st_) if zsig else bl.pct_change_dff(y, st_["mean"])
     mode = cfg["mode"] if have else MODES[0]
     sm = cfg.get("smooth_s", 0.0)
-    draw = []
-    if mode in (MODES[0], MODES[2]):
-        draw.append((whole, "Whole recording", WHOLE_C if mode == MODES[2] else "#475569"))
-    if mode in (MODES[1], MODES[2]):
-        draw.append((custom, "Custom baseline", CUSTOM_C))
-    fig = go.Figure()
-    for yy, name, colr in draw:
-        base_w = 2.4 if (mode == MODES[2] and name == "Whole recording") else 1.1
-        if sm <= 0 or cfg.get("sm_sig", True):
-            tt, vv = _thin(t, yy)
-            fig.add_trace(go.Scattergl(x=tt, y=vv, mode="lines", name=name, opacity=0.35 if sm > 0 else 1.0,
-                                       line=dict(color=colr, width=1.0 if sm > 0 else base_w),
-                                       hovertemplate=name + ": %{y:.3g}<extra></extra>"))
-        if sm > 0:
-            tt, vv = _thin(t, bl.smooth_by_time(t, yy, sm, gt.SM_TRAILING))
-            lab = f"{name} · sliding mean"
-            fig.add_trace(go.Scattergl(x=tt, y=vv, mode="lines", name=lab, line=dict(color=colr, width=2.6),
-                                       hovertemplate=lab + ": %{y:.3g}<extra></extra>"))
-    fig.add_hline(y=0, line=dict(color="#64748b", width=1, dash="dot"))
-    shade(fig, dict(cfg, mode=MODES[2]))
+    base = cfg.get("base") if have else None
+    sbs = mode == MODES[3]
+    if sbs:
+        same = st.checkbox("Same y-axis on both", value=False, key=_k(key, "sbs_same"),
+                           help="Off: each graph gets its own y range. On: the same range, so heights compare "
+                                "directly.")
+        fig = make_subplots(rows=1, cols=2, shared_yaxes=bool(same), horizontal_spacing=0.06,
+                            subplot_titles=("Original: z-scored to the whole recording" if zsig else
+                                            "Original: dF/F",
+                                            "New: z-scored to your period" if zsig else
+                                            "New: % change from your period"))
+        panels = [(whole, "Original", "#475569", 1), (custom, "New (your period)", CUSTOM_C, 2)]
+    else:
+        fig = go.Figure()
+        panels = []
+        if mode in (MODES[0], MODES[2]):
+            panels.append((whole, "Whole recording", WHOLE_C if mode == MODES[2] else "#475569", None))
+        if mode in (MODES[1], MODES[2]):
+            panels.append((custom, "Z-scored to your period" if zsig else "% change from your period", CUSTOM_C,
+                           None))
+    for yy, name, colr, col in panels:
+        heavy = 2.4 if (mode == MODES[2] and name == "Whole recording") else 1.1
+        _add_line(fig, t, yy, name, colr, sm, cfg.get("sm_sig", True), heavy, base, col)
+    for col in ([1, 2] if sbs else [None]):
+        kw = dict(row=1, col=col) if col else {}
+        fig.add_hline(y=0, line=dict(color="#64748b", width=1, dash="dot"), **kw)
+    _shade_period(fig, cfg, sbs)
     vals, labs = gt.axis_ticks(float(np.nanmin(t)), float(np.nanmax(t)), clock_start)
     fig.update_xaxes(tickvals=vals, ticktext=labs, showgrid=True, gridcolor="#eef2f7",
                      title_text=gt.axis_title_for(clock_start))
-    title = {MODES[0]: "Normalised to the whole recording", MODES[1]: "Normalised to your custom baseline",
-             MODES[2]: "Both normalisations on the same axes"}[mode]
+    if sbs:
+        fig.update_xaxes(matches="x")
+        fig.update_yaxes(title_text=unit, row=1, col=1)
+        if same:
+            fig.update_yaxes(showticklabels=True, row=1, col=2)
+        title = "Original and new side by side"
+    else:
+        title = {MODES[0]: "Normalised to the whole recording", MODES[1]: "Z-scored to your period" if zsig else
+                 "Normalised to your period", MODES[2]: "Both normalisations on the same axes"}[mode]
+        fig.update_layout(yaxis_title=unit)
     if sm > 0:
         title += f" · sliding mean {gt.fmt_hms(sm, 0)}"
     fig.update_layout(template="plotly_white", height=height, title=dict(text=title, x=0, font=dict(size=14)),
-                      margin=dict(l=70, r=20, t=70, b=70), dragmode="select", selectdirection="h",
-                      hovermode="x unified", font=dict(color="#111827"), yaxis_title=unit,
-                      legend=dict(orientation="h", yanchor="bottom", y=1.0, x=1, xanchor="right"))
+                      margin=dict(l=70, r=20, t=90 if sbs else 70, b=70), dragmode="select", selectdirection="h",
+                      hovermode="x unified", font=dict(color="#111827"),
+                      legend=dict(orientation="h", yanchor="bottom", y=1.06 if sbs else 1.0, x=1, xanchor="right"))
     gt.hide_unified_title(fig)
     ev = st.plotly_chart(fig, width="stretch", key=_k(key, "explorer"), on_select="rerun",
                          selection_mode=("box",), config={"displaylogo": False, "scrollZoom": False,
                                                           "modeBarButtonsToRemove": ["lasso2d"]})
     _handle_drag(ev, cfg, key)
-    st.caption("Drag across the graph to set the **" + cfg["drag"].lower() + "** (switch above). Blue band = "
-               "baseline, amber band = response window. Grey line = whole recording, blue line = custom baseline. "
+    st.caption("Drag across the graph to set the **" + cfg["drag"].lower() + "** (switch above). Blue band and "
+               "pale line = the period the mean and SD come from; amber band = response window; the rest of the "
+               "line is drawn normally. Grey = original (whole recording), blue = z-scored to your period. "
                "Double-click to clear the drag box.")
     if have and mode != MODES[0]:
         _scale_note(whole, custom, zsig, st_)
@@ -351,7 +384,7 @@ def _handle_drag(ev, cfg, key):
     names = ("a", "b") if cfg["drag"] == "Baseline" else ("ra", "rb")
     pend = {names[0]: gt.fmt_hms(a, 1), names[1]: gt.fmt_hms(b, 1)}
     if cfg["drag"] == "Baseline" and cfg["mode"] == MODES[0]:
-        pend["mode"] = MODES[2]
+        pend["mode"] = MODES[1]
     st.session_state[_k(key, "pending")] = pend
     st.rerun()
 
@@ -480,3 +513,57 @@ def lights_panel(df, roi, key, clock_start=None, height=460):
 
 __all__ = ["controls", "current_cfg", "explorer", "stats_for", "apply", "shade", "response_panel", "lights_panel",
            "relation", "MODES", "SCALES"]
+
+
+def _split(t, y, base):
+    """y outside the period and y inside it (each NaN elsewhere; the inside part reaches one point past each edge)."""
+    if base is None:
+        return y, None
+    a, b = base
+    inside = (t >= a) & (t <= b)
+    if not inside.any():
+        return y, None
+    edge = inside.copy()
+    idx = np.flatnonzero(inside)
+    edge[max(idx[0] - 1, 0)] = True
+    edge[min(idx[-1] + 1, len(t) - 1)] = True
+    return np.where(inside, np.nan, y), np.where(edge, y, np.nan)
+
+
+def _pale(colr):
+    c = colr.lstrip("#")
+    r, g, b = (int(c[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r},{g},{b},0.35)"
+
+
+def _add_line(fig, t, yy, name, colr, sm, show_sig, width, base, col):
+    kw = dict(row=1, col=col) if col else {}
+    layers = []
+    if sm <= 0 or show_sig:
+        layers.append((yy, name, 1.0 if sm > 0 else width, 0.35 if sm > 0 else 1.0))
+    if sm > 0:
+        layers.append((bl.smooth_by_time(t, yy, sm, gt.SM_TRAILING), f"{name} · sliding mean", 2.6, 1.0))
+    for vals, lab, w, op in layers:
+        out, ins = _split(t, vals, base)
+        tt, vv = _thin(t, out)
+        fig.add_trace(go.Scattergl(x=tt, y=vv, mode="lines", name=lab, opacity=op, legendgroup=lab,
+                                   line=dict(color=colr, width=w), hovertemplate=lab + ": %{y:.3g}<extra></extra>"),
+                      **kw)
+        if ins is not None:
+            tt, vv = _thin(t, ins)
+            fig.add_trace(go.Scattergl(x=tt, y=vv, mode="lines", name=lab + " (your period)", legendgroup=lab,
+                                       showlegend=False, opacity=op, line=dict(color=_pale(colr), width=w),
+                                       hovertemplate=lab + " (your period): %{y:.3g}<extra></extra>"), **kw)
+
+
+def _shade_period(fig, cfg, sbs):
+    if cfg.get("base") is None:
+        return
+    bands = [(cfg["base"], BAND, "your period")]
+    if cfg.get("resp") is not None and (cfg.get("resp_set") or cfg.get("drag") != "Baseline"):
+        bands.append((cfg["resp"], RESP, ""))
+    for col in ([1, 2] if sbs else [None]):
+        kw = dict(row=1, col=col) if col else {}
+        for (a, b), fill, lab in bands:
+            fig.add_vrect(x0=a, x1=b, fillcolor=fill, line_width=0, layer="below", annotation_text=lab,
+                          annotation_position="top left", annotation_font=dict(size=11, color="#1e40af"), **kw)
