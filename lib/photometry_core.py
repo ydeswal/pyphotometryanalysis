@@ -32,7 +32,7 @@ __all__ = [
 
 
 DEFAULTS = {
-    "pipeline": "robust2025",
+    "pipeline": "douglass2025",
     "fit_window_sec": None,
     "sensor": "gcamp",
     "signal_background": 0.0,

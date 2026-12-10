@@ -451,8 +451,9 @@ These rules were added after a methods review; each was checked on synthetic dat
   (−29.6 % / +29.6 % in the same test). If the two channels bleach at different rates, a slow residual drift remains
   and no method can separate it from a lasting change within one recording; a no-manipulation control recording
   shows its size.
-* **Default pipeline is the robust isosbestic fit** (Tukey bisquare; Keevers & Jean-Richard-dit-Bressel 2025), since
-  ordinary least squares is pulled by real activity. The Douglass et al. 2025 pipeline remains available unchanged.
+* **The default pipeline is unchanged (Douglass et al. 2025).** Its ordinary least-squares fit can be pulled by real
+  activity (Keevers & Jean-Richard-dit-Bressel 2025), and its F0 follows the signal, so for lasting changes use the
+  Robust pipeline with a reference period.
 * **Main period of a fluctuation** is reported only when its spectral peak stands above the recording's own smooth
   background spectrum (quadratic fit in log-log; peak-to-background ratio tested as the largest of m exponential
   variables, m = frequencies searched; cf. Torrence & Compo 1998). The untested highest point is listed separately.

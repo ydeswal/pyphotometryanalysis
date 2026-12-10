@@ -1724,7 +1724,7 @@ def render_shared_notes(results):
 
 METHODS_DOC = LIB / "methods.md"
 
-PIPELINE_LABELS = ["Douglass et al. 2025 (paper)", "Robust isosbestic (default)",
+PIPELINE_LABELS = ["Douglass et al. 2025 (paper, default)", "Robust isosbestic",
                    "pyPhotometry / Akam & Walton (bleaching-corrected)"]
 PIPELINE_CODES = {"douglass2025": PIPELINE_LABELS[0], "robust2025": PIPELINE_LABELS[1],
                   "pyphotometry": PIPELINE_LABELS[2]}
@@ -2180,16 +2180,17 @@ with st.sidebar:
 
     with st.expander("Processing method (formulas)", expanded=False):
         st.caption(
-            "Default: robust isosbestic fit (Keevers & Jean-Richard-dit-Bressel 2025; Simpson et al. 2024). Choose "
-            "'Douglass et al. 2025' to reproduce that paper's processing exactly. "
+            "Defaults reproduce Douglass et al. 2025 Cell Metabolism (STAR Methods). For a recording with a lasting "
+            "change part-way through (fast then refeed, pup removal), choose the Robust pipeline and set the "
+            "control-fit reference period below. "
             "See the **Methods & math** tab for every formula. Changing anything here updates the "
             "loaded recordings straight away."
         )
         pipeline_label = st.selectbox(
             "Pipeline",
             PIPELINE_LABELS,
-            index=1, key="proc_pipeline",
-            help=("Douglass et al. 2025: dF/F0 = (465 - fitted 405) / F0, F0 = 0.001 Hz low-pass of "
+            index=0, key="proc_pipeline",
+            help=("Douglass et al. 2025 (default): dF/F0 = (465 - fitted 405) / F0, F0 = 0.001 Hz low-pass of "
                   "465. "
                   "Robust: the control is fitted to the signal with a robust (Tukey bisquare) fit and "
                   "dF/F = (signal - fitted control) / fitted control (Lerner 2015; Keevers & "
