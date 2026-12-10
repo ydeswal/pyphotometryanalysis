@@ -127,19 +127,52 @@ def peak_measures(peaks, proms, in_phase, hours_in_phase, step, seg_id):
     return out
 
 
-def spectrum(ys, step, in_phase, band_h=(1.0, 4.0), min_len_h=None, max_gap_pts=20):
+def _background(fr, p, f_lo, f_hi):
+    """Smooth 'no rhythm' spectrum: a curve (quadratic in log-log) fitted around the band.
+    Drift, bleaching residue and slow biology all give a spectrum that simply rises towards long periods, so
+    'the highest point in the band' exists in every recording; a rhythm is a peak ABOVE this curve."""
+    use = (fr > 0) & (p > 0) & (fr >= f_lo / 6.0) & (fr <= f_hi * 6.0)
+    if use.sum() < 12:
+        return None
+    lx, ly = np.log(fr[use]), np.log(p[use])
+    keep = np.ones(lx.size, bool)
+    co = None
+    for _ in range(3):   # refit without points far above the curve, so a real peak does not lift it
+        co = np.polyfit(lx[keep], ly[keep], 2)
+        resid = ly - np.polyval(co, lx) - 0.5772   # E[log(chi2_2 / 2)] = -0.5772 (Euler's constant)
+        new = resid < np.log(7.0)
+        if new.sum() < 12 or np.array_equal(new, keep):
+            break
+        keep = new
+    return lambda f: np.exp(np.polyval(co, np.log(f)) + 0.5772)
+
+
+def spectrum(ys, step, in_phase, band_h=(1.0, 4.0), min_len_h=None, max_gap_pts=20, alpha=0.05):
     """Power spectrum of the phase's runs (linear trend removed, Hann window, density scaling).
     Band power is the variance carried by rhythms with periods inside band_h (units squared); relative power
-    is that variance divided by all variance with periods from 2 grid steps up to the run length."""
+    is that variance divided by all variance with periods from 2 grid steps up to the run length.
+
+    The main period is reported only when its peak stands above the smooth background spectrum of the same
+    recording (power-law fit, as for red-noise tests: Torrence & Compo 1998; Donoghue et al. 2020), corrected for
+    the number of frequencies searched in the band. `peak_period_h` is the untested highest point."""
     y = _fill_short_gaps(ys, max_gap_pts)
     need = int(round((min_len_h if min_len_h else band_h[1]) * 3600.0 / step))
     fs = 1.0 / step
     f = np.linspace(0.0, fs / 2.0, 8193)
+    lo_f, hi_f = 1.0 / (band_h[1] * 3600.0), 1.0 / (band_h[0] * 3600.0)
     acc_p, w_sum, used_h = None, 0.0, 0.0
+    best, m_tot, best_f = 0.0, 0, np.nan
     for a, b in segments(in_phase & np.isfinite(y)):
         if b - a < need:
             continue
         fr, p = periodogram(y[a:b], fs=fs, window="hann", detrend="linear", scaling="density")
+        bg = _background(fr, p, lo_f, hi_f)
+        nb = (fr >= lo_f) & (fr <= hi_f)
+        if bg is not None and nb.any():
+            ratio = p[nb] / bg(fr[nb])
+            m_tot += int(nb.sum())
+            if ratio.max() > best:
+                best, best_f = float(ratio.max()), float(fr[nb][np.argmax(ratio)])
         p = np.interp(f, fr, p)
         w = float(b - a)
         acc_p = p * w if acc_p is None else acc_p + p * w
@@ -148,13 +181,17 @@ def spectrum(ys, step, in_phase, band_h=(1.0, 4.0), min_len_h=None, max_gap_pts=
     if acc_p is None:
         return {"ok": False, "hours_used": 0.0}
     psd = acc_p / w_sum
-    lo_f, hi_f = 1.0 / (band_h[1] * 3600.0), 1.0 / (band_h[0] * 3600.0)
     inb = (f >= lo_f) & (f <= hi_f)
     band = float(np.trapezoid(psd[inb], f[inb]))
     total = float(np.trapezoid(psd[1:], f[1:]))
-    dom = float(1.0 / f[inb][np.argmax(psd[inb])] / 3600.0) if inb.any() and np.any(psd[inb] > 0) else np.nan
+    raw = float(1.0 / f[inb][np.argmax(psd[inb])] / 3600.0) if inb.any() and np.any(psd[inb] > 0) else np.nan
+    # the largest of m exponential(1) ratios (Hann-windowed neighbours are correlated, so m is conservative)
+    p_peak = float(1.0 - (1.0 - np.exp(-best)) ** m_tot) if m_tot else np.nan
+    sig = bool(np.isfinite(p_peak) and p_peak < alpha)
     return {"ok": True, "freq": f, "psd": psd, "band_power": band, "total_power": total,
-            "relative_band": band / total if total > 0 else np.nan, "dominant_period_h": dom,
+            "relative_band": band / total if total > 0 else np.nan,
+            "dominant_period_h": float(1.0 / best_f / 3600.0) if sig else np.nan, "peak_period_h": raw,
+            "period_p": p_peak, "peak_over_background": best if m_tot else np.nan,
             "hours_used": used_h}
 
 
@@ -273,6 +310,8 @@ def analyse_recording(t, y, clock_start, lights_off_h, lights_on_h, smooth_min=1
         res["band_power"] = sp.get("band_power", np.nan)
         res["relative_band"] = sp.get("relative_band", np.nan)
         res["dominant_period_h"] = sp.get("dominant_period_h", np.nan)
+        res["peak_period_h"] = sp.get("peak_period_h", np.nan)
+        res["period_p"] = sp.get("period_p", np.nan)
         ac = autocorr(yv, step, mask)
         res["acf"] = ac
         if ac.get("ok"):

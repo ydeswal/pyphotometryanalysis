@@ -57,7 +57,15 @@ the ratio follows it. This stops slow fading from looking like a response.
 **Why 10 % is the line between Good and OK.** AgRP neurons are very active after a fast and fall within seconds of
 seeing or smelling food, before the mouse eats (Chen et al. 2015, *Cell*; Betley et al. 2015, *Nature*).
 Deem et al. 2020 (*eLife*) treated fasted mice whose signal fell by less than 10 % when chow was given as surgical
-misses. The app keeps that line and splits the rest into steps so mice can be ranked.
+misses. Their threshold was on dF/F; the app applies it to the percentage change of the raw 465 ÷ 405 ratio, which is
+close to dF/F when 405 is flat but not identical, so treat the 10 % line as a guide, not as their criterion.
+The app keeps that line and splits the rest into steps so mice can be ranked.
+
+**Do not report the response you used to select the mice.** If mice are kept because their signal fell when food was
+given, the drop in the kept mice is guaranteed and is not a result (circular analysis; Kriegeskorte et al. 2009). Use
+this check only to decide which mice enter the experiment, on a recording that is NOT part of the data you report (or
+report every mouse). Moving the event time to get a better grade is a second free choice: decide it from video or
+notes, not from the trace.
 
 **A grade goes down one step when:**
 * the change is less than **2 times** the normal second-to-second wobble before the event, so it does not stand out;

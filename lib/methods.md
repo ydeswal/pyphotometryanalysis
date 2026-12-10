@@ -425,3 +425,43 @@ but in the same unit as the whole-recording z-score.
 - **R²**: fraction of variation explained by the fit (0 to 1).
 - **Photobleaching**: dye slowly losing brightness under light exposure.
 - **Z-score**: distance from the average, measured in standard deviations.
+
+## Statistical safeguards (December 2026 revision)
+
+These rules were added after a methods review; each was checked on synthetic data with a known answer
+(`tests/validate_methods.py`).
+
+* **Peaks and dips are never tested against 0.** The largest value of pure noise is about +2 baseline SDs, so a
+  one-group test of "peak z" against 0 is significant in every data set. The app reports **peak z above baseline
+  noise** = the peak in the response window minus the same extreme found in an equally long stretch at the end of
+  the baseline (about 0 when nothing happened), and offers the one-group test only for that measure and for means.
+* **Daily rhythm (cosinor).** Fitted to the un-folded hourly series with a straight-line drift term:
+  y = M + b·t + A·cos(2π(ZT − φ)/24). The F-test compares it with drift alone and uses an effective sample size
+  n(1 − r₁)/(1 + r₁), r₁ = lag-1 autocorrelation of the residuals (Bartlett 1946). **p is given only for recordings
+  of 2 days or more**: one day cannot separate a rhythm from slow drift. The same fit on the 405 channel is the
+  negative control. Peak times are compared with circular statistics (circular mean, Rayleigh test, permutation
+  test of the difference of circular means; Batschelet 1981).
+* **Meal responses.** The change after a meal is compared with the change expected from the signal's state just
+  before it (level in the baseline window, drift into it, drift from it to the event), learnt by regression from
+  moments without eating, and the p-value comes from shifting the whole meal series in time (keeps meal
+  clustering). The unadjusted random-times test is still shown for comparison.
+* **Lasting changes.** A change that lasts (fast then refeed, pup removal) and coincides with bleaching is partly
+  removed by any whole-recording fit of the control (a true ±30 % step read as −20 % / +15 %). Set **Control fit:
+  reference period** to the time before the change; the fit from that period is applied to the whole recording
+  (−29.6 % / +29.6 % in the same test). If the two channels bleach at different rates, a slow residual drift remains
+  and no method can separate it from a lasting change within one recording; a no-manipulation control recording
+  shows its size.
+* **Default pipeline is the robust isosbestic fit** (Tukey bisquare; Keevers & Jean-Richard-dit-Bressel 2025), since
+  ordinary least squares is pulled by real activity. The Douglass et al. 2025 pipeline remains available unchanged.
+* **Main period of a fluctuation** is reported only when its spectral peak stands above the recording's own smooth
+  background spectrum (quadratic fit in log-log; peak-to-background ratio tested as the largest of m exponential
+  variables, m = frequencies searched; cf. Torrence & Compo 1998). The untested highest point is listed separately.
+* **Default baseline** in the group view skips the first 30 min of long recordings (fast bleaching, handling).
+* **Meals.** The 300 s rule in Douglass et al. 2025 was defined on BioDAQ feeding bouts, not FED3 pellets; the
+  default now needs at least 2 pellets so that a single pellet is not a meal.
+* **Multiple looks.** Holm covers only the pairwise tests within one measure. The compare panel counts how many
+  measure/view combinations were examined and shows the Bonferroni threshold for that number.
+* **Windows and selection.** Choose windows before looking at the response, and do not report the response that was
+  used to select the animals (Kriegeskorte et al. 2009).
+* **Sensor.** The sensor type is stored with the analysis; for GRAB / dLight sensors 405 nm is not isosbestic and a
+  warning is shown when the control is subtracted.

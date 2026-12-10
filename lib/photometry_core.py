@@ -32,7 +32,9 @@ __all__ = [
 
 
 DEFAULTS = {
-    "pipeline": "douglass2025",
+    "pipeline": "robust2025",
+    "fit_window_sec": None,
+    "sensor": "gcamp",
     "signal_background": 0.0,
     "control_background": 0.0,
     "bisquare_tuning": 1.4,
@@ -1086,11 +1088,14 @@ def bleaching_baseline(signal, control, fs, tuning=1.4):
 
 
 def fit_control_to_signal(control, signal, method="ols", tuning=1.345,
-                          negative_slope_policy="zero"):
-    """Scale the 405 control onto the 465 signal:"""
+                          negative_slope_policy="zero", fit_mask=None):
+    """Scale the 405 control onto the 465 signal. With `fit_mask`, the line is fitted on those samples only (a
+    reference period) and then applied to the whole recording."""
     control = np.asarray(control, dtype=float)
     signal = np.asarray(signal, dtype=float)
     good = np.isfinite(control) & np.isfinite(signal)
+    if fit_mask is not None:
+        good &= np.asarray(fit_mask, bool)
     if good.sum() < 3:
         raise ValueError("Not enough finite samples to fit 405 onto 465.")
 
@@ -1309,6 +1314,21 @@ def process_photometry(signal_raw, control_raw, fs, settings=None,
 
     duration = sig_filt.size / float(fs)
     pipeline = cfg.get("pipeline", "douglass2025")
+    fit_mask = None
+    fw = cfg.get("fit_window_sec")
+    if fw and pipeline in ("robust2025", "douglass2025"):
+        a_, b_ = float(fw[0]), float(fw[1])
+        tt = np.arange(sig_filt.size) / float(fs)
+        fit_mask = (tt >= a_) & (tt <= b_)
+        if fit_mask.sum() < max(30, int(60 * fs)):
+            warnings_out.append("The reference period for the control fit holds less than a minute of this "
+                                "recording, so the whole recording was used instead.")
+            fit_mask = None
+        else:
+            notes_out.append(
+                f"The control was fitted to the signal on the reference period only ({a_ / 60:g} to {b_ / 60:g} "
+                "min) and that fit was applied to the whole recording, so a lasting change after the reference "
+                "period is measured against the pre-change relationship instead of being partly fitted away.")
     sig_exp = ctl_exp = None
 
     if pipeline == "pyphotometry":
@@ -1326,12 +1346,13 @@ def process_photometry(signal_raw, control_raw, fs, settings=None,
         agree_r, _n_agree = control_agreement(ctl_filt, sig_filt, fs)
         ctl_fit, slope, intercept, finfo = fit_control_to_signal(
             ctl_filt, sig_filt, method="bisquare", tuning=cfg["bisquare_tuning"],
-            negative_slope_policy="zero")
+            negative_slope_policy="zero", fit_mask=fit_mask)
         finfo["control_agreement_r"] = agree_r
         mode = str(cfg.get("control_use", "auto")).lower()
         reject = finfo["slope_clamped"] or np.nanmin(ctl_fit) <= 0 or mode == "never" or (
             mode == "auto" and np.isfinite(agree_r) and agree_r < cfg["control_reject_r"])
-        prop = float(np.nanmedian(sig_filt / ctl_filt)) if np.all(ctl_filt > 0) else np.nan
+        _pm = slice(None) if fit_mask is None else fit_mask
+        prop = float(np.nanmedian(sig_filt[_pm] / ctl_filt[_pm])) if np.all(ctl_filt > 0) else np.nan
         steep = finfo["raw_slope"] / prop if np.isfinite(prop) and prop > 0 else np.nan
         finfo["slope_vs_ratio"] = float(steep) if np.isfinite(steep) else None
         proportional = (not reject) and mode != "always" and np.isfinite(steep) and steep > cfg["max_slope_vs_ratio"]
@@ -1393,7 +1414,7 @@ def process_photometry(signal_raw, control_raw, fs, settings=None,
     else:
         ctl_fit, slope, intercept, finfo = fit_control_to_signal(
             ctl_filt, sig_filt, method=cfg["fit_method"], tuning=cfg["irls_tuning"],
-            negative_slope_policy=cfg["negative_slope_policy"])
+            negative_slope_policy=cfg["negative_slope_policy"], fit_mask=fit_mask)
         delta_f = sig_filt - ctl_fit
         f0 = compute_f0(
             sig_filt, fs,
@@ -1409,6 +1430,25 @@ def process_photometry(signal_raw, control_raw, fs, settings=None,
                 "F0 is therefore essentially the session mean of the 465 signal. The paper's "
                 "F0 was designed for multi-hour to multi-day recordings.")
 
+    sensor = str(cfg.get("sensor") or "gcamp").lower()
+    if sensor != "gcamp" and control_used and pipeline != "pyphotometry" or (
+            sensor != "gcamp" and pipeline == "pyphotometry"):
+        warnings_out.append(
+            ("The sensor is set to a GRAB / dLight type. " if sensor == "grab" else
+             "The sensor is not set to GCaMP. ") +
+            "405 nm is not the isosbestic point of these sensors (about 440 nm for several GRAB sensors), so the "
+            "405 channel changes with the signal itself and subtracting it can shrink, enlarge or invert a real "
+            "response. Consider 'Use the control channel: Never' (bleaching is then still removed), and check the "
+            "raw 405 trace around your events.")
+    if pipeline == "robust2025" and control_used and fit_mask is None:
+        sv = finfo.get("slope_vs_ratio")
+        if sv is not None and not finfo.get("baseline_method") and (sv > 1.6 or sv < 0.6):
+            notes_out.append(
+                f"The control-to-signal fit is {sv:.2f} times the plain ratio of the two channels. That happens "
+                "when the channels bleach at different rates, but also when a lasting change in the signal "
+                "(fast / refeed, pup removal, an injection) coincides with bleaching, and then part of that change "
+                "is removed as if it were bleaching. If this recording has such a change, set 'Control fit: "
+                "reference period' (Processing method) to the time before it.")
     if finfo["slope_clamped"]:
         warnings_out.append(
             f"The 405-to-465 fit gave a NEGATIVE slope ({finfo['raw_slope']:.3g}), so it was set "

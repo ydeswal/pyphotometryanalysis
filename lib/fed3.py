@@ -734,16 +734,30 @@ def aligned_matrix(t, y, events, pre, post, baseline=None, dt=None):
 
 
 def permutation_test(t, y, events, base, resp, allowed_sec=None, n_perm=2000,
-                     exclude_sec=None, seed=0):
-    """Does the signal change around eating more than around random times?"""
+                     exclude_sec=None, seed=0, match_state=True, k_match=25):
+    """Does the signal change around eating more than around comparable times without eating?
+
+    match_state=True (default): the comparison times are matched to each event on the signal's state just before
+    it, i.e. its level in the baseline window and its drift into that window (baseline mean minus the mean of the
+    equally long window before it) and after it up to the event. Animals do not eat at random moments: if they
+    eat when the signal is already high, low, rising or falling, an unadjusted comparison reads that state (and
+    its regression to the mean) as a response to the meal. The change that the state alone predicts is learnt
+    from the non-eating moments and removed from both (covariate adjustment), so `observed_adjusted` is the
+    change beyond what the state predicts and `p` tests it. `p_unmatched` keeps the unadjusted test.
+    match_state=False: the comparison times are uniform random moments away from eating (the earlier behaviour).
+    """
     rng = np.random.default_rng(seed)
     t = np.asarray(t, float)
     y = np.asarray(y, float)
     ev = np.asarray(events, float)
-    d = window_means(t, y, ev, *resp) - window_means(t, y, ev, *base)
-    d = d[np.isfinite(d)]
+    blen = base[1] - base[0]
+    pre = (base[0] - blen, base[0])
+    d_all = window_means(t, y, ev, *resp) - window_means(t, y, ev, *base)
+    okd = np.isfinite(d_all)
+    d = d_all[okd]
     res = {"n": int(d.size), "observed": float(np.mean(d)) if d.size else np.nan, "deltas": d,
-           "null_mean": np.nan, "null_sd": np.nan, "p": np.nan, "ci95": (np.nan, np.nan)}
+           "null_mean": np.nan, "null_sd": np.nan, "p": np.nan, "ci95": (np.nan, np.nan),
+           "matched": False, "match_distance": np.nan, "p_unmatched": np.nan, "null_mean_unmatched": np.nan}
     if d.size < 3:
         return res
     lo_pad, hi_pad = min(base[0], resp[0]), max(base[1], resp[1])
@@ -755,7 +769,7 @@ def permutation_test(t, y, events, base, resp, allowed_sec=None, n_perm=2000,
     lens = np.array([b - a for a, b in iv])
     excl = exclude_sec if exclude_sec is not None else (hi_pad - lo_pad)
     ev_sorted = np.sort(ev)
-    pool = []
+    pool, pool_t = [], []
     need = d.size * n_perm
     for _ in range(20):
         k = int(need * 1.5) + 100
@@ -767,14 +781,82 @@ def permutation_test(t, y, events, base, resp, allowed_sec=None, n_perm=2000,
         cand = cand[dist > excl]
         dd = window_means(t, y, cand, *resp) - window_means(t, y, cand, *base)
         pool.append(dd[np.isfinite(dd)])
+        pool_t.append(cand[np.isfinite(dd)])
         if sum(p.size for p in pool) >= need:
             break
     pool = np.concatenate(pool)
+    pool_t = np.concatenate(pool_t)
     if pool.size < need:
         n_perm = max(1, pool.size // d.size)
     null = pool[: n_perm * d.size].reshape(n_perm, d.size).mean(axis=1)
     centre = float(np.mean(null))
-    res.update(null_mean=centre, null_sd=float(np.std(null, ddof=1)) if n_perm > 1 else np.nan,
-               p=float((np.sum(np.abs(null - centre) >= abs(res["observed"] - centre)) + 1) / (n_perm + 1)),
-               ci95=tuple(np.percentile(null, [2.5, 97.5])))
+    p_un = float((np.sum(np.abs(null - centre) >= abs(res["observed"] - centre)) + 1) / (n_perm + 1))
+    res.update(null_mean=centre, null_sd=float(np.std(null, ddof=1)) if n_perm > 1 else np.nan, p=p_un,
+               ci95=tuple(np.percentile(null, [2.5, 97.5])), p_unmatched=p_un, null_mean_unmatched=centre)
+    if not match_state or pool.size < 200:
+        return res
+    # State adjustment: what change does the signal's state just before a moment predict, with no eating?
+    # Learnt from the non-eating moments (quadratic regression on level, drift into the baseline and drift after
+    # it), then taken out of events and comparison moments alike (as in an analysis of covariance).
+    keep_t = pool_t[: min(pool_t.size, 60000)]
+    keep_d = pool[: keep_t.size]
+    gap = (base[1], resp[0]) if resp[0] - base[1] >= 0.2 * blen else None
+
+    def state(c):
+        lvl = window_means(t, y, c, *base)
+        cols = [lvl, lvl - window_means(t, y, c, *pre)]
+        if gap is not None:
+            cols.append(window_means(t, y, c, *gap) - lvl)
+        return np.column_stack(cols)
+    C, E = state(keep_t), state(ev[okd])
+    use = np.array([np.isfinite(C[:, k]).mean() > 0.9 and np.isfinite(E[:, k]).all() for k in range(C.shape[1])])
+    use[0] = True
+    C, E = C[:, use], E[:, use]
+    okc = np.isfinite(C).all(axis=1)
+    C, keep_d = C[okc], keep_d[okc]
+    if C.shape[0] < 200 or not np.isfinite(E).all():
+        return res
+    mu, sd = C.mean(axis=0), C.std(axis=0)
+    sd[sd == 0] = 1.0
+
+    def design(Z):
+        Z = (Z - mu) / sd
+        cols = [np.ones(Z.shape[0])] + [Z[:, k] for k in range(Z.shape[1])]
+        cols += [Z[:, a] * Z[:, b] for a in range(Z.shape[1]) for b in range(a, Z.shape[1])]
+        return np.column_stack(cols)
+    Xc = design(C)
+    beta, *_ = np.linalg.lstsq(Xc, keep_d, rcond=None)
+    r_c = keep_d - Xc @ beta
+    r_e = d - design(E) @ beta
+    # Null: the whole train of events shifted in time by a random amount (wrapping round the recording), which
+    # keeps the meals' clustering, so clustered meals are not counted as independent evidence.
+    t0, span = float(t[0]), float(t[-1] - t[0])
+    evk = ev[okd]
+    n_sh = int(min(n_perm, max(200, 400000 // max(d.size, 1))))
+    off = rng.uniform(excl, max(span - excl, excl + 1.0), n_sh)
+    sh = (evk[None, :] - t0 + off[:, None]) % span + t0
+    flat = sh.ravel()
+    inside = np.zeros(flat.size, bool)
+    for a_, b_ in iv:
+        inside |= (flat >= a_) & (flat <= b_)
+    dn = window_means(t, y, flat, *resp) - window_means(t, y, flat, *base)
+    Sn = state(flat)[:, use]
+    good = inside & np.isfinite(dn) & np.isfinite(Sn).all(axis=1)
+    rn = np.full(flat.size, np.nan)
+    rn[good] = dn[good] - design(Sn[good]) @ beta
+    rn = rn.reshape(n_sh, d.size)
+    enough = np.isfinite(rn).sum(axis=1) >= max(3, 0.5 * d.size)
+    if enough.sum() < 100:
+        nullm = r_c[rng.integers(0, r_c.size, size=(n_perm, d.size))].mean(axis=1)
+    else:
+        nullm = np.nanmean(rn[enough], axis=1)
+    n_perm = nullm.size
+    obs_adj = float(np.mean(r_e))
+    zdist = np.abs((E - mu) / sd)
+    exp_state = float(np.mean(d) - obs_adj)   # change the pre-event state predicts with no eating
+    res.update(matched=True, match_distance=float(np.mean(zdist)), observed_adjusted=obs_adj,
+               expected_from_state=exp_state, null_mean=exp_state + float(np.mean(nullm)),
+               null_sd=float(np.std(nullm, ddof=1)) if n_perm > 1 else np.nan,
+               p=float((np.sum(np.abs(nullm - nullm.mean()) >= abs(obs_adj - nullm.mean())) + 1) / (n_perm + 1)),
+               ci95=tuple(exp_state + np.percentile(nullm, [2.5, 97.5])))
     return res

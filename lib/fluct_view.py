@@ -25,7 +25,9 @@ MEASURES = [
     ("interval_cv", "interval CV", "Peaks"),
     ("band_power", "rhythm power", "Spectrum"),
     ("relative_band", "rhythm share", "Spectrum"),
-    ("dominant_period_h", "main period (h)", "Spectrum"),
+    ("dominant_period_h", "main period (h), if above chance", "Spectrum"),
+    ("period_p", "main period: p vs smooth background", "Spectrum"),
+    ("peak_period_h", "highest point in band (h), untested", "Spectrum"),
     ("rhythmicity", "rhythmicity index", "Autocorrelation"),
     ("acf_period_h", "repeat after (h)", "Autocorrelation"),
 ]

@@ -240,7 +240,10 @@ HELP = {
         read=["A hump inside the blue column = a rhythm with that period; its position is the period, its area is "
               "how much of the signal's variance that rhythm carries.",
               "Rhythm power = that area (a wave of height A gives A²/2). Rhythm share = that area as a fraction of "
-              "all variance (0–1). Main period = where the hump peaks."],
+              "all variance (0–1). Main period = where the hump peaks, given only when the peak stands above "
+              "the recording's own smooth background spectrum (p < 0.05, corrected for the periods searched). Slow "
+              "drift alone always has a highest point in the band (about 3.4 h in simulations with no rhythm), so "
+              "that untested point is listed separately and should not be reported as a period."],
         careful="Needs uninterrupted stretches at least as long as the longest period ({b1:g} h); shorter stretches "
                 "are left out. The period axis is logarithmic. A main period sitting at the edge of the range "
                 "means there is no clear rhythm inside it.",

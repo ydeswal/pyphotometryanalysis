@@ -451,7 +451,14 @@ def response_panel(df, roi, cfg, key, clock_start=None):
     word = "peak" if res["direction"] == "up" else "dip"
     st.caption(f"The {word} is {abs(res['peak_z']):.1f} baseline SDs, or {abs(z_whole_sd):.1f} whole-recording SDs, "
                f"{'above' if res['peak_z'] > 0 else 'below'} the baseline. " + (res.get("message") or ""))
-    row = {k: res.get(k) for k in ("direction", "peak_time_s", "peak_dff_pct", "peak_change_pct", "peak_z",
+    if np.isfinite(res.get("peak_z_excess", np.nan)):
+        st.caption(f"Noise alone gives a {word} too: the same search in the last stretch of the baseline (as long "
+                   f"as the response window) finds z = {res['baseline_peak_z']:+.2f}. **The {word} exceeds that by "
+                   f"{res['peak_z_excess']:+.2f} SD** (about 0 when nothing happened). Use this value, not the raw "
+                   f"peak z, when asking whether a response exists."
+                   + ("" if res.get("excess_window_matched") else " The baseline is shorter than the response "
+                      "window, so this comparison favours the response; lengthen the baseline."))
+    row = {k: res.get(k) for k in ("direction", "peak_time_s", "peak_dff_pct", "peak_change_pct", "peak_z", "peak_z_excess", "baseline_peak_z",
                                    "mean_z", "auc_z", "onset_s", "tau_s", "return_s", "duration_s",
                                    "baseline_mean_pct", "baseline_sd_pct", "baseline_n")}
     row.update({"peak_z_whole_sd": z_whole_sd, "whole_sd_pct": sd_whole, "baseline_start_s": a,

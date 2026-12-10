@@ -108,6 +108,17 @@ def measure_response(t, dff_percent, base_a, base_b, resp_a, resp_b, direction="
         ret = float(tr[i + back[0]] - resp_a)
     dt = np.diff(tr)
     auc = float(np.nansum(0.5 * (z[1:] + z[:-1]) * dt)) if tr.size > 1 else 0.0
+    # The largest value of pure noise is never 0, so a peak cannot be tested against 0. The same extreme is
+    # therefore measured in a stretch of the baseline as long as the response window (its last part), and the
+    # peak is also reported as the excess over that: about 0 when nothing happened.
+    span = float(resp_b) - float(resp_a)
+    ref_a = max(float(base_a), base_b - span)
+    q = (t >= ref_a) & (t <= base_b) & np.isfinite(ys)
+    ref_z, excess, matched = np.nan, np.nan, bool(base_b - ref_a >= 0.999 * span)
+    if q.sum() >= 3:
+        zq = (ys[q] - b["mean"]) / b["sd"]
+        ref_z = float(np.nanmax(zq) if direction == "up" else np.nanmin(zq))
+        excess = float(z[i] - ref_z)
     lo, hi = min(base_a, resp_a), max(base_b, resp_b)
     whole = (t >= lo) & (t <= hi) & np.isfinite(y)
     wm, ws = float(np.mean(y[whole])), float(np.std(y[whole], ddof=1))
@@ -118,6 +129,7 @@ def measure_response(t, dff_percent, base_a, base_b, resp_a, resp_b, direction="
         duration_s=(ret - onset) if (ret is not None and onset is not None) else None,
         whole_mean_pct=wm, whole_sd_pct=ws,
         peak_z_whole_window=float((peak_v - wm) / ws) if ws > 0 else np.nan,
+        baseline_peak_z=ref_z, peak_z_excess=excess, excess_window_matched=matched,
     )
     if ret is None:
         out["message"] = (f"The signal had not returned to within {return_z:g} SD of the baseline by the end of "

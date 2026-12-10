@@ -221,5 +221,116 @@ def cosinor(hours, values, period=24.0):
     return out
 
 
+def hourly_series(t, y, clock_start, lights_on_h, bin_h=1.0, min_fill=0.5):
+    """Means of y in consecutive bins of elapsed time (not folded onto one day), with each bin's elapsed hours and
+    zeitgeber time. Bins holding less than `min_fill` of their samples are dropped."""
+    t = np.asarray(t, float)
+    y = np.asarray(y, float)
+    ok = np.isfinite(t) & np.isfinite(y)
+    if ok.sum() < 4 or clock_start is None:
+        return np.zeros(0), np.zeros(0), np.zeros(0)
+    t, y = t[ok], y[ok]
+    cs = pd.Timestamp(clock_start)
+    h0 = cs.hour + cs.minute / 60.0 + cs.second / 3600.0
+    k = np.floor((t - t[0]) / (bin_h * 3600.0)).astype(int)
+    n = np.bincount(k)
+    s = np.bincount(k, weights=y)
+    dt = float(np.median(np.diff(t))) if t.size > 1 else 1.0
+    full = bin_h * 3600.0 / max(dt, 1e-9)
+    keep = n >= min_fill * full
+    el = (np.arange(n.size) + 0.5) * bin_h + t[0] / 3600.0
+    with np.errstate(invalid="ignore", divide="ignore"):
+        v = s / n
+    return el[keep], ((h0 + el - lights_on_h) % 24.0)[keep], v[keep]
+
+
+def cosinor_series(elapsed_h, zt_h, values, period=24.0, min_cycles=2.0):
+    """Cosinor on the un-folded hourly series, with a linear trend in the model.
+
+    A single ~24 h recording cannot separate a daily rhythm from slow drift or leftover bleaching (any slow drift
+    fits one cycle of a cosine), so the rhythm is tested only when the series covers `min_cycles` periods. The
+    trend term keeps drift out of the cosine, and the F-test's sample size is reduced for the autocorrelation of
+    the residuals (effective n = n (1 - r1) / (1 + r1)), because neighbouring hours are not independent
+    (Refinetti et al. 2007; Cornelissen 2014; Bartlett 1946 for the effective sample size)."""
+    e = np.asarray(elapsed_h, float)
+    z = np.asarray(zt_h, float)
+    v = np.asarray(values, float)
+    ok = np.isfinite(e) & np.isfinite(z) & np.isfinite(v)
+    e, z, v = e[ok], z[ok], v[ok]
+    out = {"mesor": np.nan, "amplitude": np.nan, "acrophase": np.nan, "r2": np.nan, "p": np.nan, "n": int(e.size),
+           "cycles": float((e.max() - e.min() + 1.0) / period) if e.size else 0.0, "n_eff": np.nan,
+           "trend_per_day": np.nan, "tested": False}
+    if e.size < 6:
+        return out
+    w = 2 * np.pi / period
+    ec = e - e.mean()
+    X0 = np.column_stack([np.ones_like(e), ec])
+    X = np.column_stack([X0, np.cos(w * z), np.sin(w * z)])
+    beta, *_ = np.linalg.lstsq(X, v, rcond=None)
+    b0, *_ = np.linalg.lstsq(X0, v, rcond=None)
+    res = v - X @ beta
+    ss_res = float(np.sum(res ** 2))
+    ss_red = float(np.sum((v - X0 @ b0) ** 2))
+    amp = float(np.hypot(beta[2], beta[3]))
+    out.update(mesor=float(beta[0]), amplitude=amp, acrophase=float((np.arctan2(beta[3], beta[2]) / w) % period),
+               r2=float(1 - ss_res / ss_red) if ss_red > 0 else np.nan, trend_per_day=float(beta[1] * 24.0))
+    if out["cycles"] < min_cycles or ss_res <= 0:
+        return out
+    from scipy import stats as ss
+    r1 = float(np.corrcoef(res[:-1], res[1:])[0, 1]) if res.size > 3 else 0.0
+    r1 = min(max(r1, 0.0), 0.99) if np.isfinite(r1) else 0.0
+    n_eff = e.size * (1 - r1) / (1 + r1)
+    out["n_eff"] = float(n_eff)
+    if n_eff - 4 < 1:
+        return out
+    F = ((ss_red - ss_res) / 2) / (ss_res / (n_eff - 4))
+    out.update(p=float(ss.f.sf(F, 2, n_eff - 4)), tested=True)
+    return out
+
+
+def circular_stats(hours, period=24.0):
+    """Circular mean (h), resultant length R (0 = scattered round the clock, 1 = identical) and Rayleigh p."""
+    a = np.asarray(hours, float)
+    a = a[np.isfinite(a)] * 2 * np.pi / period
+    if a.size == 0:
+        return {"mean": np.nan, "R": np.nan, "p": np.nan, "n": 0}
+    C, S = np.mean(np.cos(a)), np.mean(np.sin(a))
+    R = float(np.hypot(C, S))
+    n = a.size
+    Z = n * R * R
+    p = float(np.exp(-Z) * (1 + (2 * Z - Z * Z) / (4 * n) - (24 * Z - 132 * Z ** 2 + 76 * Z ** 3 - 9 * Z ** 4)
+                            / (288 * n * n))) if n >= 3 else np.nan
+    return {"mean": float((np.arctan2(S, C) % (2 * np.pi)) * period / (2 * np.pi)), "R": R,
+            "p": min(max(p, 0.0), 1.0) if np.isfinite(p) else np.nan, "n": int(n)}
+
+
+def circular_two_sample(h1, h2, period=24.0, n_perm=10000, seed=0):
+    """Difference between two groups' circular means (h, group 2 minus group 1, within +- period / 2) with a
+    permutation p-value. Clock times wrap at midnight, so a t-test on them is wrong whenever the peaks straddle
+    it (Batschelet 1981; Zar 2010)."""
+    a = np.asarray(h1, float)
+    b = np.asarray(h2, float)
+    a, b = a[np.isfinite(a)], b[np.isfinite(b)]
+    out = {"difference_h": np.nan, "p": np.nan}
+    if a.size < 2 or b.size < 2:
+        return out
+    k = 2 * np.pi / period
+
+    def diff(x, y):
+        mx = np.arctan2(np.mean(np.sin(x * k)), np.mean(np.cos(x * k)))
+        my = np.arctan2(np.mean(np.sin(y * k)), np.mean(np.cos(y * k)))
+        return float(np.angle(np.exp(1j * (my - mx))) / k)
+    obs = diff(a, b)
+    rng = np.random.default_rng(seed)
+    allv = np.r_[a, b]
+    hits = 0
+    for _ in range(n_perm):
+        q = rng.permutation(allv)
+        hits += abs(diff(q[: a.size], q[a.size:])) >= abs(obs) - 1e-12
+    out.update(difference_h=obs, p=float((hits + 1) / (n_perm + 1)))
+    return out
+
+
 __all__ = ["actogram", "dark_spans_48h", "meal_responses", "slope_stats", "event_onsets", "event_response",
-           "hourly_profile", "cosinor", "EVENT_KINDS"]
+           "hourly_profile", "cosinor", "hourly_series", "cosinor_series", "circular_stats",
+           "circular_two_sample", "EVENT_KINDS"]

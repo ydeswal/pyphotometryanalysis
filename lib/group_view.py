@@ -37,7 +37,8 @@ _EV = "#dc2626"
 EVENT_TIME_KINDS = ["Recording time", "Clock time"]
 BIN_OPTS = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600]
 MEAL_PRESETS = {
-    "Douglass et al. 2025: gap ≥ 300 s, any size": (300.0, 1),
+    "Gap ≥ 300 s between meals, ≥ 2 pellets": (300.0, 2),
+    "Gap ≥ 300 s, any size (a single pellet counts as a meal)": (300.0, 1),
     "FED3 paper (2021): gap < 60 s, ≥ 5 pellets": (60.0, 5),
     "Short meals: gap < 60 s, ≥ 2 pellets": (60.0, 2),
     "Custom": None,
@@ -846,6 +847,7 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
                                "% change from a baseline.")
     stat = c[3].selectbox("Group line and band", ga.STATS, key="grp_stat")
     span0 = max(durations) if durations else 3600.0
+    ga.SETTLE_MIN = 30.0 if span0 >= 2 * 3600 else 0.0
     bl_choose = False
     bl_show = "Custom baseline"
     if st.session_state.get("grp_bl_show") in ("My baseline", "Compare both"):
@@ -873,14 +875,20 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
         _bc[5].radio("Dragging sets", ["Baseline", "Response window"], horizontal=True, key="grp_bl_drag")
         base_min = 30.0
     elif "baseline" in norm.lower():
-        _bc = st.columns([0.7, 0.7, 2.6])
+        _bc = st.columns([0.7, 0.7, 0.9, 2.0])
         dflt_h, dflt_m = (0, 30.0) if span0 >= 2 * 3600 else (0, 0.5)
         bl_h = _bc[0].number_input("Baseline: hours", 0, 96, dflt_h, 1, key="grp_bl_h")
         bl_m = _bc[1].number_input("minutes", 0.0, 59.99, dflt_m, 0.5, key=f"grp_bl_m_{dflt_m:g}")
         base_min = max(bl_h * 60.0 + bl_m, 0.05)
-        _bc[2].caption("Baseline: the first minutes of each recording (or the minutes before the event / first "
-                       "pellet when lined up on it). To choose the stretch yourself, switch on **Custom "
-                       "baseline** above.")
+        _settle_d = 30.0 if span0 >= 2 * 3600 else 0.0
+        ga.SETTLE_MIN = float(_bc[2].number_input(
+            "Skip first (min)", 0.0, 600.0, _settle_d, 5.0, key=f"grp_bl_settle_{_settle_d:g}",
+            help="Minutes left out at the start of each recording before the baseline begins. Bleaching is "
+                 "fastest in the first minutes and the animal has just been handled and plugged in, so a "
+                 "baseline taken there is not a resting level. Not used when lined up on an event or pellet."))
+        _bc[3].caption("Baseline: these minutes of each recording, after the skipped start (or the minutes before "
+                       "the event / first pellet when lined up on it). To choose the stretch yourself, switch on "
+                       "**Custom baseline** above.")
     else:
         base_min = 30.0 if span0 >= 2 * 3600 else 0.5
     ev_label = None
@@ -1043,6 +1051,16 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
         if off is not None:
             a, b = ga.window_of(m)
             spans += [a + off, b + off]
+    _durs = [d_ for d_ in durations if d_ and d_ > 0]
+    if norm_shown.startswith(("z-score (whole", "Robust z")) and _durs and (
+            max(_durs) > 1.25 * min(_durs) or max(_durs) >= 6 * 3600):
+        st.caption("⚠️ Whole-recording z divides by each recording's own SD, which over many hours includes the "
+                   "day-night swing and any lasting change. "
+                   + ("These recordings differ in length by more than 25 %, so their z units are not the same. "
+                      if max(_durs) > 1.25 * min(_durs) else "")
+                   + "A z of 1 therefore means something different in each recording, and a group difference in "
+                   "SD shows up as a difference in the trace. For comparing groups, prefer **z-score to a baseline "
+                   "period** or **% change from baseline mean** over the same stretch in every recording.")
     span = (max(spans) - min(spans)) if spans else 3600
     if view == "Fluctuation & ultradian rhythm":
         bin_s, sm_on, k, fed_mode, show_each, min_n = _default_bin(span), False, 1, "Pellets per bin", False, 1
@@ -1663,6 +1681,7 @@ def _baseline_response_table(members, alignment, ref, end_x, base_min, sig_label
             row = {"group": m["group"], "animal": m["animal"] or "", "recording": m["name"]}
             if r.get("ok"):
                 row.update({"baseline mean": r["baseline_mean_pct"], "baseline SD": r["baseline_sd_pct"],
+                            "peak z above baseline noise": r["peak_z_excess"],
                             "peak z (baseline only)": r["peak_z"],
                             "peak z (baseline + response)": r["peak_z_whole_window"],
                             "time to peak (s)": r["peak_time_s"],
@@ -1716,6 +1735,17 @@ def _baseline_response_table(members, alignment, ref, end_x, base_min, sig_label
             gh.show("group_baseline_response")
         tab = pd.DataFrame(rows)
         st.dataframe(tab.round(3), width="stretch", hide_index=True)
+        if "baseline SD" in tab and tab["group"].nunique() > 1:
+            _sd = tab.groupby("group")["baseline SD"].median()
+            if _sd.min() > 0 and _sd.max() / _sd.min() > 1.5:
+                st.warning(f"The baseline SD differs between groups ({', '.join(f'{g}: {v:.3g}' for g, v in _sd.items())}"
+                           f"; {_sd.max() / _sd.min():.1f}-fold). z against the baseline divides by this SD, so the "
+                           "group with the quieter baseline gets larger z values for the same change. Compare the "
+                           "groups on **peak, % change from baseline** as well; if the two disagree, the difference "
+                           "is in the baseline noise, not the response.")
+        st.caption("Set the baseline and response windows before looking at the response (from the protocol, or "
+                   "from a separate pilot cohort). Windows dragged to fit what the graph shows will fit noise too "
+                   "and make the test below too optimistic (Kriegeskorte et al. 2009).")
         num = [c_ for c_ in tab.columns if c_ not in ("recording", "animal", "group", "note")]
         summ = []
         for g, sub in tab.groupby("group", sort=False):
@@ -2031,7 +2061,7 @@ def _meals_view(members, alignment, ref, gap, minp, lights_on, lights_off, darks
                          "text/csv", key="grp_meals_dl2")
 
 
-def _group_compare_block(tab, key, h=1.0, default_metric=None, title="Compare groups"):
+def _group_compare_block(tab, key, h=1.0, default_metric=None, title="Compare groups", allow_zero_test=False):
     """Pick a measure from `tab` (one row per recording: group, animal, recording, measures...) and"""
     num = [c for c in tab.columns if c not in ("group", "animal", "recording", "note", "label")
            and pd.to_numeric(tab[c], errors="coerce").notna().any()]
@@ -2050,7 +2080,8 @@ def _group_compare_block(tab, key, h=1.0, default_metric=None, title="Compare gr
     if d.empty:
         st.info("No values for this measure.")
         return
-    summ, tests = ga.compare_groups_values(d, metric)
+    extreme = ga.is_extreme_measure(metric) and not allow_zero_test
+    summ, tests = ga.compare_groups_values(d, metric, vs_zero=not extreme)
     fig = go.Figure()
     groups = list(summ["group"])
     for i, g in enumerate(groups):
@@ -2078,12 +2109,44 @@ def _group_compare_block(tab, key, h=1.0, default_metric=None, title="Compare gr
         st.dataframe(summ.round(4), hide_index=True, width="stretch")
         if tests:
             st.dataframe(pd.DataFrame(tests).round(4), hide_index=True, width="stretch")
+        elif extreme and len(groups) == 1:
+            st.warning("A peak or dip is the largest value in a window, and the largest value of pure noise is "
+                       "never 0 (about +2 baseline SDs for a typical window). Testing it against 0 is therefore "
+                       "'significant' in every data set, so no test is shown. Use **peak z above baseline noise** "
+                       "(the same peak minus the peak found in an equally long stretch of the baseline, about 0 "
+                       "when nothing happened), **mean z over response**, or compare two groups.")
         else:
             st.caption("Not enough animals for a test (need at least 2 per group, or 3 in a single group).")
+        if metric == "peak (ZT h)":
+            import longitudinal as _lg
+            rows_c = []
+            for g in groups:
+                cs_ = _lg.circular_stats(d.loc[d["group"] == g, metric].to_numpy(float))
+                rows_c.append({"group": g, "circular mean (ZT h)": cs_["mean"], "concentration R": cs_["R"],
+                               "Rayleigh p": cs_["p"]})
+            st.dataframe(pd.DataFrame(rows_c).round(4), hide_index=True, width="stretch")
+            if len(groups) == 2:
+                ct = _lg.circular_two_sample(d.loc[d["group"] == groups[0], metric].to_numpy(float),
+                                             d.loc[d["group"] == groups[1], metric].to_numpy(float))
+                if np.isfinite(ct["p"]):
+                    st.markdown(f"**Circular test** ({groups[1]} − {groups[0]}): difference "
+                                f"{ct['difference_h']:+.2f} h, permutation p = {ct['p']:.3g}.")
+            st.caption("Peak time is a clock time and wraps at ZT 24 = ZT 0, so use the circular mean and the "
+                       "circular test above; the t-test in the table is wrong when peaks fall on both sides of "
+                       "ZT 0. Rayleigh p < 0.05: the animals' peak times agree with each other.")
+        n_tests = st.session_state.get("_n_compare", set())
+        n_tests.add((key, metric))
+        st.session_state["_n_compare"] = n_tests
+        if len(n_tests) > 1:
+            st.caption(f"You have looked at {len(n_tests)} measure and view combinations this session. Each p-value "
+                       "is uncorrected for that. Decide the one primary measure and window before looking, and "
+                       f"treat the others as exploratory, or require p < {0.05 / len(n_tests):.3g} "
+                       f"(Bonferroni for {len(n_tests)} looks).")
         st.caption("Bars: mean ± SEM; dots: each " + ("animal" if by_animal else "recording") + ". Two groups: "
                    "Welch's t-test (does not assume equal variances) and Mann-Whitney U (no normality assumption). "
                    "Three or more: one-way ANOVA and Kruskal-Wallis, then pairwise Welch t-tests with Holm "
-                   "correction. One group: tested against 0. With few animals, report the dots, not just p.")
+                   "correction. One group: tested against 0 (not offered for peaks and dips, "
+                   "whose no-effect value is not 0). With few animals, report the dots, not just p.")
 
 
 def _quantify_view(members, norm, base_min, bl_end, alignment, ref, sig_label, h):
@@ -2097,7 +2160,8 @@ def _quantify_view(members, norm, base_min, bl_end, alignment, ref, sig_label, h
     b0 = c[2].text_input("Window B from (optional)", key="grp_win_b0", placeholder="0:00:00")
     b1 = c[3].text_input("Window B to (optional)", key="grp_win_b1", placeholder="1:00:00")
     stat_kind = c[4].selectbox("Measure", ["Mean", "Area (per hour)", "Maximum", "Minimum"], key="grp_win_kind",
-                               help="Area per hour = mean × hours, i.e. the area under the curve, so windows of "
+                               help="Area per hour = mean × hours of data in the window, i.e. the area under the curve (exact "
+                                    "when the window has no gaps; with gaps the missing time is not counted), so windows of "
                                     "different length compare fairly when you keep the length fixed.")
     A = (_parse_axis(a0, alignment, ref), _parse_axis(a1, alignment, ref))
     B = (_parse_axis(b0, alignment, ref), _parse_axis(b1, alignment, ref)) if (b0 or b1) else None
@@ -2528,16 +2592,28 @@ def _rhythm_view(members, norm, base_min, bl_end, alignment, ref, lights_on, sta
         y = _normalised(m, norm, base_min, bl_end, alignment, ref)
         means, counts = lg.hourly_profile(m["t"], y, m["cs"], lon)
         hours_cov = int((counts > 0).sum())
-        cz = lg.cosinor(np.arange(24) + 0.5, means)
+        cz = lg.cosinor_series(*lg.hourly_series(m["t"], y, m["cs"], lon))
         an = m["animal"] or m["name"]
         prof.setdefault((m["group"], an), []).append(means)
-        rows.append({"group": m["group"], "animal": an, "recording": m["name"], "hours of the cycle covered":
-                     hours_cov, "mesor": cz["mesor"], "amplitude": cz["amplitude"], "peak (ZT h)": cz["acrophase"],
-                     "R²": cz["r2"], "rhythm p": cz["p"]})
+        row = {"group": m["group"], "animal": an, "recording": m["name"], "hours of the cycle covered":
+               hours_cov, "days recorded": cz["cycles"], "mesor": cz["mesor"], "amplitude": cz["amplitude"],
+               "peak (ZT h)": cz["acrophase"], "R²": cz["r2"], "rhythm p": cz["p"],
+               "drift per day": cz["trend_per_day"]}
+        if m.get("control") is not None:
+            ct_, cu_ = m["control"]
+            c5 = lg.cosinor_series(*lg.hourly_series(ct_, cu_, m["cs"], lon))
+            row["405 amplitude"], row["405 rhythm p"] = c5["amplitude"], c5["p"]
+        rows.append(row)
     if not rows:
         st.info("Needs recordings with clock time.")
         return
     tab = pd.DataFrame(rows)
+    if (tab["days recorded"] < 2).any():
+        st.info("**Rhythm p is blank for recordings shorter than 2 days.** One day cannot separate a daily rhythm "
+                "from slow drift or leftover bleaching: any slow drift fits one cycle of a 24-h cosine (random "
+                "drift with no rhythm gave p < 0.05 in over 80 % of simulated 24-h recordings). For single-day "
+                "recordings, the evidence for a rhythm is that the animals' peak times agree: use **Compare "
+                "groups** on **peak (ZT h)** (Rayleigh test), and check that the 405 control shows no rhythm.")
     if (tab["hours of the cycle covered"] < 24).any():
         st.warning("Some recordings do not cover all 24 hours of the cycle; their missing hours are blank, and a "
                    "cosinor fitted to part of a day is unreliable (judge it from the graph, not the numbers).")
@@ -2579,7 +2655,11 @@ def _rhythm_view(members, norm, base_min, bl_end, alignment, ref, lights_on, sta
                "dark phase shaded), over all days of each recording; animals averaged per group (error bars: "
                f"{stat}). Dashed: a 24-h cosine fitted to the group (cosinor). Per animal: **mesor** = rhythm-adjusted "
                "mean, **amplitude** = half the peak-to-trough difference, **peak (ZT h)** = acrophase, the time of the "
-               "fitted maximum, **R²** = share of the hourly variation the cosine explains, **p** = F-test against a "
-               "flat line. Same analysis as Douglass et al. 2025 (1-h bins, cosinor amplitude and acrophase). "
-               "Acrophase is a clock time, so comparing it between groups with a t-test is fine only when the peaks "
-               "do not straddle midnight of the ZT scale.")
+               "fitted maximum, **R²** = share of the hourly variation (after removing a straight-line drift) the cosine "
+               "explains, **drift per day** = that straight-line drift, **p** = F-test of the cosine against drift "
+               "alone, given only for recordings of 2 days or more and corrected for the similarity of "
+               "neighbouring hours. **405 amplitude / 405 rhythm p**: the same fit on the control channel, the "
+               "negative control (Douglass et al. 2025 found no rhythm in 405 or in shuffled data); a rhythm in "
+               "405 means the signal's rhythm may be an artefact. 1-h bins, cosinor amplitude and acrophase as in "
+               "Douglass et al. 2025. Acrophase is a clock time: compare it between groups with the circular "
+               "test shown under Compare groups, not the t-test.")

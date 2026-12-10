@@ -1724,12 +1724,17 @@ def render_shared_notes(results):
 
 METHODS_DOC = LIB / "methods.md"
 
-PIPELINE_LABELS = ["Douglass et al. 2025 (paper, default)", "Robust isosbestic",
+PIPELINE_LABELS = ["Douglass et al. 2025 (paper)", "Robust isosbestic (default)",
                    "pyPhotometry / Akam & Walton (bleaching-corrected)"]
 PIPELINE_CODES = {"douglass2025": PIPELINE_LABELS[0], "robust2025": PIPELINE_LABELS[1],
                   "pyphotometry": PIPELINE_LABELS[2]}
 PIPELINE_NAMES = {"douglass2025": "Douglass et al. 2025", "robust2025": "Robust isosbestic",
                   "pyphotometry": "pyPhotometry (bleaching-corrected)"}
+
+
+SENSOR_LABELS = ["GCaMP (405 nm is close to isosbestic)", "GRAB / dLight sensor (405 nm is NOT isosbestic)",
+                 "Other / not sure"]
+SENSOR_CODES = {"gcamp": SENSOR_LABELS[0], "grab": SENSOR_LABELS[1], "other": SENSOR_LABELS[2]}
 
 
 def _settings_widgets_from_results(results):
@@ -1739,6 +1744,10 @@ def _settings_widgets_from_results(results):
     if not s:
         return {}
     out = {"proc_pipeline": PIPELINE_CODES[s["pipeline"]]}
+    fw = s.get("fit_window_sec")
+    out["proc_fit_a"], out["proc_fit_b"] = (float(fw[0]) / 60.0, float(fw[1]) / 60.0) if fw else (0.0, 0.0)
+    if s.get("sensor") in SENSOR_CODES:
+        out["proc_sensor"] = SENSOR_CODES[s["sensor"]]
     if s.get("fit_method") in ("ols", "irls"):
         out["proc_fit"] = "IRLS robust fit (Huber)" if s["fit_method"] == "irls" else "OLS linear best fit (paper)"
     if s.get("negative_slope_policy") in ("zero", "allow"):
@@ -2171,15 +2180,16 @@ with st.sidebar:
 
     with st.expander("Processing method (formulas)", expanded=False):
         st.caption(
-            "Defaults reproduce Douglass et al. 2025 Cell Metabolism (STAR Methods). "
+            "Default: robust isosbestic fit (Keevers & Jean-Richard-dit-Bressel 2025; Simpson et al. 2024). Choose "
+            "'Douglass et al. 2025' to reproduce that paper's processing exactly. "
             "See the **Methods & math** tab for every formula. Changing anything here updates the "
             "loaded recordings straight away."
         )
         pipeline_label = st.selectbox(
             "Pipeline",
             PIPELINE_LABELS,
-            index=0, key="proc_pipeline",
-            help=("Douglass et al. 2025 (default): dF/F0 = (465 - fitted 405) / F0, F0 = 0.001 Hz low-pass of "
+            index=1, key="proc_pipeline",
+            help=("Douglass et al. 2025: dF/F0 = (465 - fitted 405) / F0, F0 = 0.001 Hz low-pass of "
                   "465. "
                   "Robust: the control is fitted to the signal with a robust (Tukey bisquare) fit and "
                   "dF/F = (signal - fitted control) / fitted control (Lerner 2015; Keevers & "
@@ -2195,6 +2205,24 @@ with st.sidebar:
                   "fit, and its fast changes do not run opposite to the signal's). 'Never' analyses the "
                   "signal alone, e.g. for sensors with no usable isosbestic wavelength."),
         )
+        _fw = st.columns(2)
+        fit_a = _fw[0].number_input(
+            "Control fit: reference period from (min)", 0.0, 100000.0, 0.0, 5.0, key="proc_fit_a",
+            help=("For recordings with a lasting change part-way through (fast then refeed, pup removal, an "
+                  "injection): fit the control to the signal only on the period BEFORE the change, and apply that "
+                  "fit to the whole recording. Fitted over the whole recording, a lasting change that coincides "
+                  "with bleaching is partly removed as if it were bleaching (a true 30 % step reads as 15 to "
+                  "20 %). Leave both at 0 to fit the whole recording. Works with the Robust and Douglass "
+                  "pipelines; use Robust for lasting changes, because the Douglass F0 follows the signal and "
+                  "rescales a lasting change."))
+        fit_b = _fw[1].number_input("to (min)", 0.0, 100000.0, 0.0, 5.0, key="proc_fit_b",
+                                    help="End of the reference period, in minutes from the start of the recording.")
+        sensor_label = st.selectbox(
+            "Sensor", SENSOR_LABELS, index=0, key="proc_sensor",
+            help=("405 nm is close to the isosbestic point of GCaMP, so it works as a control. For GRAB and dLight "
+                  "sensors the isosbestic point is elsewhere (about 440 nm for several GRAB sensors), so the 405 "
+                  "channel carries part of the signal and subtracting it distorts the result. The sensor is saved "
+                  "with the analysis, and a warning is shown when the control is used with such a sensor."))
         bg_volts = st.number_input(
             "Background to subtract (pyPhotometry, V)", 0.0, 10.0, 0.0, 0.001, format="%.4f", key="proc_bg",
             help=("Light that is not fluorescence, e.g. the detector reading with the LEDs on and the "
@@ -2248,6 +2276,8 @@ with st.sidebar:
         "pipeline": ("pyphotometry" if pipeline_label.startswith("pyPhotometry") else
                      "robust2025" if pipeline_label.startswith("Robust") else "douglass2025"),
         "control_use": {"Automatic (recommended)": "auto", "Always": "always", "Never": "never"}[control_use_label],
+        "fit_window_sec": (float(fit_a) * 60.0, float(fit_b) * 60.0) if fit_b > fit_a else None,
+        "sensor": {v: k for k, v in SENSOR_CODES.items()}[sensor_label],
         "signal_background": float(bg_volts),
         "control_background": float(bg_volts),
         "fit_method": "irls" if fit_label.startswith("IRLS") else "ols",

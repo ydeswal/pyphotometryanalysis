@@ -13,6 +13,9 @@ ALIGNMENTS = ["Clock time (same moment)", "Time of day (overlay days)", "Time si
 NORMS = ["z-score (whole recording)", "Robust z (median / MAD)", "z-score to a baseline period",
          "Baseline-centred z (whole-recording SD)", "Subtract baseline mean", "% change from baseline mean", "As recorded",
          "Scale 0–1 (1st–99th percentile)"]
+# Minutes skipped at the start of a recording before the default ("first minutes") baseline: bleaching is fastest
+# there and the animal has just been handled and plugged in. Set by the group view.
+SETTLE_MIN = 0.0
 STATS = ["Mean ± SEM", "Mean ± 95% CI (bootstrap)", "Median & IQR", "Mean ± SD"]
 FED_MODES = ["Pellets per bin", "Cumulative intake (g)", "Cumulative, % of own total", "Animals eating (%)",
              "Eating rate (pellets/h, rolling)"]
@@ -162,7 +165,10 @@ def baseline_mask(m, alignment, minutes, end_x=None, ref_clock=None):
             return np.zeros(t.size, bool)
         x = t + off
         return (x >= -minutes * 60.0) & (x < 0)
-    return t <= t[0] + minutes * 60.0
+    s0 = t[0] + SETTLE_MIN * 60.0
+    if s0 + minutes * 60.0 > t[-1]:
+        s0 = t[0]
+    return (t >= s0) & (t <= s0 + minutes * 60.0)
 
 
 def bin_mean(x, y, e0, bin_s, n_bins):
@@ -603,8 +609,19 @@ def per_animal_values(tab, metric, by_animal=True):
     return d
 
 
-def compare_groups_values(d, metric):
-    """Statistics for one value per unit (animal or recording) in each group."""
+EXTREME_WORDS = ("peak z (", "peak, %", "maximum", "minimum")
+
+
+def is_extreme_measure(name):
+    """True for measures that are the largest / smallest value in a window. Their value in pure noise is not 0
+    (the maximum of noise is always positive), so they must never be tested against 0."""
+    n = str(name).lower()
+    return any(w in n for w in EXTREME_WORDS) and "above baseline noise" not in n
+
+
+def compare_groups_values(d, metric, vs_zero=True):
+    """Statistics for one value per unit (animal or recording) in each group. vs_zero=False leaves out the
+    one-group test against 0 (for peak / dip measures, whose no-effect value is not 0)."""
     from scipy import stats as ss
     groups = list(dict.fromkeys(d["group"]))
     vals = {g: d.loc[d["group"] == g, metric].to_numpy(float) for g in groups}
@@ -616,7 +633,7 @@ def compare_groups_values(d, metric):
                      "median": float(np.median(v)) if v.size else np.nan})
     tests = []
     ok = [g for g in groups if vals[g].size >= 2]
-    if len(groups) == 1 and vals[groups[0]].size >= 3:
+    if len(groups) == 1 and vals[groups[0]].size >= 3 and vs_zero:
         v = vals[groups[0]]
         tests.append({"test": "one-sample t-test vs 0", "p": float(ss.ttest_1samp(v, 0.0).pvalue)})
         if np.any(v != 0):

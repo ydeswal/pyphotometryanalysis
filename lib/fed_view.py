@@ -705,16 +705,28 @@ def _aligned(t, y, sig_label, pellets_s, meals, cov_s, pel_rows, cs, animal, gra
                    config=config, peaks=False)
     if stats["n"] >= 3 and np.isfinite(stats["p"]):
         direction = "rises" if stats["observed"] > stats["null_mean"] else "falls"
-        verdict = ("a larger change than around random times" if stats["p"] < 0.05
-                   else "not different from random times")
+        verdict = ("a larger change than at comparable moments without eating" if stats["p"] < 0.05
+                   else "not different from comparable moments without eating")
+        how = ("At moments without eating when the signal was in the same state (same level and drift just "
+               "before)" if stats.get("matched") else "Around random times with the FED logging")
+        extra = ""
+        if stats.get("matched") and np.isfinite(stats.get("p_unmatched", np.nan)):
+            extra = (f" Against plain random times, ignoring the state: {stats['null_mean_unmatched']:+.3g}, "
+                     f"p = {stats['p_unmatched']:.3g}.")
         st.markdown(
             f"**Response − baseline = {stats['observed']:+.3g}** (mean over {stats['n']} events). "
-            f"Around random times with the FED logging: {stats['null_mean']:+.3g} "
+            f"{how}: {stats['null_mean']:+.3g} "
             f"(95% range {stats['ci95'][0]:+.3g} to {stats['ci95'][1]:+.3g}). "
             f"The signal **{direction}** after eating, **{verdict}** "
-            f"(permutation p = {stats['p']:.3g}, 2,000 random sets).")
-        th.explain("How to read this", "Random times are drawn only when the FED was logging and away from real "
-                   "events, so the comparison is fair against slow drifts in the signal.")
+            f"(p = {stats['p']:.3g}).{extra}")
+        th.explain("How to read this", "Animals do not eat at random moments. If they tend to eat when the signal "
+                   "is already high, low, rising or falling, a comparison with random times reads that state as a "
+                   "response to the meal. So the change is compared with what the signal does from the SAME state "
+                   "when the animal does not eat: the expected change is learnt from non-eating moments (from the "
+                   "signal's level in the baseline window and its drift before and after it) and removed. The "
+                   "p-value comes from shifting the whole series of meals in time, which keeps their clustering. "
+                   "Comparison moments are taken only while the FED was logging and away from real events. "
+                   "If the two p-values disagree, the state explains part of the raw change.")
         import interpret
         c_eff = c_p = None
         if cstats is not None and np.isfinite(cstats["p"]):
