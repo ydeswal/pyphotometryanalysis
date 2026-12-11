@@ -74,6 +74,9 @@ import signal_check as sc
 import plexon
 import intake
 import baseline_view
+import linear_maze
+import maze_view
+from version import APP_VERSION
 import graph_help
 import recording_tools
 
@@ -84,7 +87,8 @@ def _reload_changed_modules():
     import os
     order = ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
              "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view", "graph_help",
-             "recording_tools", "ai_chat", "session_io", "crop", "updater", "fluctuation", "fluct_view")
+             "recording_tools", "ai_chat", "session_io", "crop", "updater", "fluctuation", "fluct_view",
+             "linear_maze", "maze_view", "maze_analysis", "version")
     stamps = sys.__dict__.setdefault("_pp_module_mtimes", {})
     changed = False
     for name in order:
@@ -1959,7 +1963,7 @@ def _save_open_panel():
                 session_io.save(target, name=nm, results=res_now,
                                 derived=st.session_state.get("derived_results", []),
                                 state=session_io.snapshot_state(st.session_state), inputs=staged_now,
-                                fed_files=fed_now, include_inputs=inc, app_version="19")
+                                fed_files=fed_now, include_inputs=inc, app_version=APP_VERSION)
 
             desk = session_io.desktop()
             if desk is not None:
@@ -2009,11 +2013,12 @@ with st.sidebar:
         st.session_state.setdefault("staged", {})
         _new_files = st.file_uploader(
             "Upload files or one ZIP",
-            type=["ppd", "csv", "zip", "json"],
+            type=["ppd", "csv", "zip", "json", "xlsx", "xlsm"],
             accept_multiple_files=True,
             key=f"uploader_{st.session_state['upload_gen']}",
             help="pyPhotometry .ppd files (or CSV recordings with their .json), Plexon CSV exports with their "
-                 "event CSVs, FED3 controller files, or ONE ZIP holding any of these (a zipped FED3_data folder "
+                 "event CSVs, FED3 controller files, linear maze event times (the lab workbook or "
+                 "linear_maze_events.csv), or ONE ZIP holding any of these (a zipped FED3_data folder "
                  "inside it is fine). Everything is sorted automatically: FED3 files go to the feeding data, "
                  "snapshots are used only when the finished recording is missing.",
         )
@@ -2055,6 +2060,8 @@ with st.sidebar:
                 st.caption(f"… and {len(_shown) - 12} more.")
             if INTAKE["fed"]:
                 st.caption(f"FED3 files: {len(INTAKE['fed'])} (added to *FED3 feeding data* automatically).")
+            if INTAKE["maze"]:
+                st.caption(f"Linear maze event files: {len(INTAKE['maze'])} (used in *Display → Linear maze analysis*).")
             if INTAKE["skipped"]:
                 with st.popover(f"{len(INTAKE['skipped'])} file(s) not used", width="stretch"):
                     for _n, _why in INTAKE["skipped"]:
@@ -2074,6 +2081,7 @@ with st.sidebar:
         uploaded_files = INTAKE["photometry"] + INTAKE["csv"]
         PYPHOT_CSV = {p for p in INTAKE["photometry"] if p.suffix.lower() == ".csv"}
         AUTO_FED_FILES = [str(p) for p in INTAKE["fed"]]
+        MAZE_FILES = [str(p) for p in INTAKE["maze"]]
 
         PLEXON_OPTS = None
         _csv_kind = {p: plexon.sniff(p) for p in uploaded_files
@@ -2119,6 +2127,17 @@ with st.sidebar:
         _unmatched = [p.name for p in _evf if not _match.get(p.name)]
         if _unmatched:
             st.warning("Event files with no recording of the same name: " + ", ".join(_unmatched))
+        if MAZE_FILES:
+            try:
+                _mz_ev, _ = maze_view.events_for([{"name": n, "df": pd.DataFrame({"time_sec": [np.inf]})}
+                                                  for n in _rec_stems], MAZE_FILES)
+                st.session_state["maze_conditions"] = {
+                    _n: _c for _n, _c in zip(_mz_ev["recording"], _mz_ev["condition"]) if _c}
+                st.session_state["maze_mice"] = {_n: _m for _n, _m in zip(_mz_ev["recording"], _mz_ev["mouse"]) if _m}
+                for _r, _evs in maze_view.as_file_events(_mz_ev).items():
+                    file_events.setdefault(_r, []).extend(_evs)
+            except Exception as _e:
+                st.warning(f"Could not read the linear maze event file: {_e}")
         st.session_state["file_events"] = file_events
         EVENT_FILES = set(_evf)
 
@@ -3054,8 +3073,8 @@ else:
 
     display_mode = th.level_radio(
         "Display", ["One recording at a time", "Side-by-side graphs", "Feeding (FED3)", "Group analysis",
-                    "Combine or cut recordings"],
-        ["One recording at a time", "Side-by-side graphs", "Feeding (FED3)", "Group analysis"],
+                    "Linear maze analysis", "Combine or cut recordings"],
+        ["One recording at a time", "Side-by-side graphs", "Feeding (FED3)", "Group analysis", "Linear maze analysis"],
         "display_mode",
         horizontal=True,
         help=("Side-by-side: 2-6 graphs of your choice, from any recordings, next to each "
@@ -3081,6 +3100,11 @@ else:
 
     if display_mode == "Combine or cut recordings":
         recording_tools.render(results, roi_name)
+
+    if display_mode == "Linear maze analysis":
+        _derived = {d["name"] for d in st.session_state.get("derived_results", [])}
+        maze_view.render([r for r in st.session_state.get("results", []) if r["name"] not in _derived],
+                         roi_name, MAZE_FILES, config=PLOTLY_CONFIG, height_mult=height_mult)
 
     if display_mode == "Group analysis":
         group_view.render(results, FED_DATA, roi_name, _prepare_view, max_points=MAX_POINTS,

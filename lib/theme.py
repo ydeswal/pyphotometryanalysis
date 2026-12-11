@@ -486,8 +486,13 @@ CREDIT = 'Made with <span class="heart">❤️</span> by <b>Yash D</b>'
 
 def footer():
     """Credit line at the bottom of the page and of the sidebar."""
-    st.markdown(f'<div class="pp-footer">{CREDIT}</div>', unsafe_allow_html=True)
-    st.sidebar.markdown(f'<div class="pp-side-credit">{CREDIT}</div>', unsafe_allow_html=True)
+    try:
+        import version
+        ver = f'<div style="font-size:0.72rem;opacity:0.65;margin-top:2px">{version.label()}</div>'
+    except Exception:
+        ver = ""
+    st.markdown(f'<div class="pp-footer">{CREDIT}{ver}</div>', unsafe_allow_html=True)
+    st.sidebar.markdown(f'<div class="pp-side-credit">{CREDIT}{ver}</div>', unsafe_allow_html=True)
 
 
 def sidebar_label(text):

@@ -438,32 +438,60 @@ def each_figure(S, F_counts, members, alignment, ref, lights_on, darks, layout, 
     return _style(fig, total_h)
 
 
-def heatmap_figure(S, F, alignment, ref, lights_on, sig_label, centred, height_mult, row_events=None):
+def group_colors(*group_lists):
+    """{group: colour}: the same order-of-first-appearance palette the other group views use."""
+    order = list(dict.fromkeys(g for groups in group_lists if groups is not None for g in groups))
+    return {g: PALETTE[i % len(PALETTE)] for i, g in enumerate(order)}
+
+
+def group_row_order(groups, keep_together=True):
+    """Row order for a heatmap: each group's rows together (groups in order of first appearance)."""
+    if not keep_together:
+        return list(range(len(groups)))
+    first = {g: i for i, g in enumerate(dict.fromkeys(groups))}
+    return sorted(range(len(groups)), key=lambda i: (first[groups[i]], i))
+
+
+def heatmap_figure(S, F, alignment, ref, lights_on, sig_label, centred, height_mult, row_events=None,
+                   sort_groups=True, group_bars=True):
+    """Heatmap, one row per animal. With more than one group every row gets a colour bar for its
+    group at the left (same colours as the other group views) and the groups are named in a legend."""
     rows = 2 if F is not None else 1
-    labels = [f"{a} · {g}" if len(set(S["groups"])) > 1 else a for a, g in zip(S["animals"], S["groups"])]
+    multi = len(set(S["groups"])) > 1 or (F is not None and len(set(F["groups"])) > 1)
+    colors = group_colors(S["groups"], F["groups"] if F is not None else None)
+    bars = group_bars and multi
+    order = group_row_order(list(S["groups"]), sort_groups and multi)
+    s_groups = [S["groups"][i] for i in order]
+    labels = [f"{S['animals'][i]} · {S['groups'][i]}" if len(set(S["groups"])) > 1 else S["animals"][i]
+              for i in order]
     fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.16 if rows > 1 else 0.05,
                         subplot_titles=[sig_label, "Pellets per bin"][:rows])
     zmax = np.nanpercentile(np.abs(S["M"]), 98) if np.isfinite(S["M"]).any() else 1
-    _hx, _hz = gt.heatmap_arrays(S["x"], S["M"])
+    _hx, _hz = gt.heatmap_arrays(S["x"], np.asarray(S["M"])[order])
     fig.add_trace(go.Heatmap(x=_hx, y=labels, z=_hz, colorscale="RdBu_r" if centred else "Viridis",
                              zmid=0 if centred else None, zmin=-zmax if centred else None,
                              zmax=zmax if centred else None,
                              colorbar=dict(title=dict(text=sig_label, side="right"), len=0.55 if rows > 1 else 1,
                                            y=1, yanchor="top", thickness=12),
                              hovertemplate="%{y}<br>%{z:.3g}<extra></extra>"), row=1, col=1)
+    pos = {orig: k for k, orig in enumerate(order)}
     ex, ey, et = [], [], []
     for i, evs in (row_events or {}).items():
         for x, lab in evs:
             ex.append(x)
-            ey.append(labels[i])
+            ey.append(labels[pos[i]])
             et.append(lab)
     if ex:
         fig.add_trace(go.Scatter(x=ex, y=ey, mode="markers", marker=dict(symbol="line-ns", size=18,
                                  line=dict(color="#111827", width=2.5)), text=et, name="events",
                                  showlegend=False, hovertemplate="%{y}: %{text}<extra></extra>"), row=1, col=1)
+    f_groups = []
     if F is not None:
-        fl = [f"{a} · {g}" if len(set(F["groups"])) > 1 else a for a, g in zip(F["animals"], F["groups"])]
-        _fx, _fz = gt.heatmap_arrays(F["x"], F["M"], decimals=3)
+        f_order = group_row_order(list(F["groups"]), sort_groups and multi)
+        f_groups = [F["groups"][i] for i in f_order]
+        fl = [f"{F['animals'][i]} · {F['groups'][i]}" if len(set(F["groups"])) > 1 else F["animals"][i]
+              for i in f_order]
+        _fx, _fz = gt.heatmap_arrays(F["x"], np.asarray(F["M"])[f_order], decimals=3)
         fig.add_trace(go.Heatmap(x=_fx, y=fl, z=_fz, colorscale=[[0, "#fff7ed"], [1, "#9a3412"]],
                                  colorbar=dict(title=dict(text="pellets", side="right"), len=0.4, y=0,
                                                yanchor="bottom", thickness=12),
@@ -471,9 +499,29 @@ def heatmap_figure(S, F, alignment, ref, lights_on, sig_label, centred, height_m
     _apply_axis(fig, S, alignment, ref, lights_on, rows=list(range(1, rows + 1)))
     fig.update_xaxes(title_text=axis_title(alignment), row=rows, col=1)
     fig.update_yaxes(autorange="reversed")
+    if bars:
+        for r, groups in ((1, s_groups), (2, f_groups)):
+            ax = "" if r == 1 else str(r)
+            for k, g in enumerate(groups):
+                fig.add_shape(type="rect", xref=f"x{ax} domain", yref=f"y{ax}", x0=-0.016, x1=-0.004,
+                              y0=k - 0.5, y1=k + 0.5, fillcolor=colors[g], line=dict(width=0), layer="above",
+                              name=f"group bar|{r}|{k}|{g}")
+            # a white line between two groups, so sorted blocks read as blocks
+            for k in range(1, len(groups)):
+                if groups[k] != groups[k - 1]:
+                    fig.add_shape(type="line", xref=f"x{ax} domain", yref=f"y{ax}", x0=-0.016, x1=1,
+                                  y0=k - 0.5, y1=k - 0.5, line=dict(color="#ffffff", width=2), layer="above")
+        fig.update_yaxes(ticklabelstandoff=16)
+        for g in dict.fromkeys(list(S["groups"]) + (list(F["groups"]) if F is not None else [])):
+            fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=str(g), showlegend=True,
+                                     marker=dict(symbol="square", size=12, color=colors[g]),
+                                     hoverinfo="skip"), row=1, col=1)
     n = len(labels)
     fig.update_layout(template="plotly_white", height=int((140 + 34 * n * rows + 120) * height_mult),
-                      margin=dict(l=110, r=40, t=50, b=70), font=dict(color="#111827"))
+                      margin=dict(l=126 if bars else 110, r=40, t=78 if bars else 50, b=70),
+                      font=dict(color="#111827"), showlegend=bars,
+                      legend=dict(orientation="h", yanchor="top", y=1.0, yref="container", x=0, xanchor="left",
+                                  title=dict(text="Group  "), font=dict(size=12)))
     return fig
 
 
@@ -728,12 +776,17 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
 
     rows = []
     saved = ss.get("grp_assign") or {}
+    # linear maze recordings start in their condition's group (lactating / non-lactating)
+    _alnum = lambda n: "".join(ch for ch in str(n).lower() if ch.isalnum())
+    _mzc = {_alnum(k): v for k, v in (ss.get("maze_conditions") or {}).items()}
+    _mzm = {_alnum(k): v for k, v in (ss.get("maze_mice") or {}).items()}
     for i, r in enumerate(results):
         sid = (r.get("settings") or {}).get("subject_ID", "")
         guess = fed3.guess_animal(r["name"], animals, sid) if animals else None
         short = str(r["name"]).split("_")[0].split("-")[0] or str(r["name"])
         row = {"include": True, "recording": str(r["name"]),
-               "animal": guess or fed3.animal_from_name(r["name"]) or short, "group": "All"}
+               "animal": guess or _mzm.get(_alnum(r["name"])) or fed3.animal_from_name(r["name"]) or short,
+               "group": _mzc.get(_alnum(r["name"])) or "All"}
         prev = saved.get(str(r["name"])) or {}
         for k in ("include", "animal", "group"):
             if k in prev and prev[k] is not None:
@@ -1185,8 +1238,19 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
     elif view == "Heatmap":
         F = ga.fed_matrix(members, alignment, bin_s, "Pellets per bin", ref, per_animal=per_animal) \
             if animals else None
+        _multi = len(set(S["groups"])) > 1
+        _hc = st.columns([2.2, 1.6, 2.4])
+        hm_sort = _hc[0].checkbox("Keep each group's rows together", True, key="grp_heat_sort", disabled=not _multi,
+                                  help="Sorts the rows by group (for example all lactating mice, then all "
+                                       "non-lactating). Untick to keep the order of the table above.")
+        hm_bars = _hc[1].checkbox("Group colour bars", True, key="grp_heat_bars", disabled=not _multi,
+                                  help="A colour bar at the left of every row shows its group, in the same "
+                                       "colours the other group views use.")
+        if not _multi:
+            _hc[2].caption("Give the recordings two or more group labels (table above) to get group colour "
+                           "bars and sorting.")
         fig = heatmap_figure(S, F, alignment, ref, lights_on if alignment.startswith("Time of day") else None,
-                             sig_label, centred, h, row_events=rev)
+                             sig_label, centred, h, row_events=rev, sort_groups=hm_sort, group_bars=hm_bars)
         if S2 is not None:
             th.explain("How to read this graph", "The heatmap shows the 465 channel; see *Each recording* for 405.")
         st.plotly_chart(retitle(fig), width="stretch", config=config, key="grp_heat")

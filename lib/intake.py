@@ -101,6 +101,9 @@ def csv_kind(path):
         return "plexon"
     if plexon.looks_like_events(cols):
         return "plexon_events"
+    import linear_maze
+    if linear_maze.looks_like_events(cols) or linear_maze.table_shape(p):
+        return "maze"
     return "other"
 
 
@@ -126,7 +129,7 @@ def _snapshot_key(path, header):
 
 def classify(files):
     """Sort files for the app; see the module docstring."""
-    res = {"photometry": [], "csv": [], "fed": [], "skipped": []}
+    res = {"photometry": [], "csv": [], "fed": [], "maze": [], "skipped": []}
     files = [Path(f) for f in files]
     jsons = {f.with_suffix("").as_posix().lower(): f for f in files if f.suffix.lower() == ".json"}
     used_json = set()
@@ -149,6 +152,8 @@ def classify(files):
             kind = csv_kind(f)
             if kind in ("fed", "fed_alerts"):
                 res["fed"].append(f)
+            elif kind == "maze":
+                res["maze"].append(f)
             elif kind == "pyphotometry":
                 j = jsons.get(f.with_suffix("").as_posix().lower())
                 hdr = None
@@ -170,9 +175,22 @@ def classify(files):
             continue
         elif suf == ".zip":
             res["skipped"].append((f.name, "ZIP could not be opened (damaged, or nested too deep)"))
-        elif suf in (".xlsx", ".xls"):
-            res["skipped"].append((f.name, "Excel copy; the FED3 controller's CSV files hold the same data "
-                                           "and are used instead"))
+        elif suf in (".xlsx", ".xlsm", ".xls"):
+            if f.name.startswith("~$"):
+                continue
+            import linear_maze
+            is_maze = linear_maze.sniff_workbook(f) if suf != ".xls" else False
+            if is_maze:
+                res["maze"].append(f)
+            elif is_maze is None:
+                res["skipped"].append((f.name, "Excel workbook; reading it needs the 'openpyxl' package, "
+                                               "which installs the next time the app starts"))
+            elif "maze" in f.name.lower():
+                res["skipped"].append((f.name, "Excel workbook with no linear maze event sheet (no "
+                                               "'Door open' and 'retrieved' columns in the first rows)"))
+            else:
+                res["skipped"].append((f.name, "Excel copy; the FED3 controller's CSV files hold the same "
+                                               "data and are used instead"))
         elif suf in (".png", ".jpg", ".jpeg", ".pdf", ".txt", ".md", ".log", ".gz"):
             res["skipped"].append((f.name, "not a data file the app reads"))
         else:
