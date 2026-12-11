@@ -11,7 +11,7 @@ if str(LIB) in sys.path:
 sys.path.insert(0, str(LIB))
 _PP_MODULES = ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
                "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view",
-               "graph_help", "recording_tools", "ai_chat", "ana", "session_io", "crop", "updater", "fluctuation", "fluct_view")
+               "graph_help", "recording_tools", "ask_claude", "ana", "session_io", "crop", "updater", "fluctuation", "fluct_view")
 for _n in _PP_MODULES:
     _m = sys.modules.get(_n)
     _f = getattr(_m, "__file__", None) if _m is not None else None
@@ -68,7 +68,7 @@ import theme as th
 import graph_tools as gt
 import fed3
 import fed_view
-import ai_chat
+import ask_claude
 import group_view
 import signal_check as sc
 import plexon
@@ -87,7 +87,7 @@ def _reload_changed_modules():
     import os
     order = ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
              "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view", "graph_help",
-             "recording_tools", "ai_chat", "session_io", "crop", "updater", "fluctuation", "fluct_view",
+             "recording_tools", "ask_claude", "session_io", "crop", "updater", "fluctuation", "fluct_view",
              "linear_maze", "maze_view", "maze_analysis", "version")
     stamps = sys.__dict__.setdefault("_pp_module_mtimes", {})
     changed = False
@@ -2948,13 +2948,8 @@ def standalone_lick_section(file_obj, cfg):
             file_name="lick_times.csv", mime="text/csv", key="solo_dl_times")
 
 
-def _ai_chat_panel(results, display_mode="(no recordings)"):
-    """The "Ask the data" chat, given what is loaded and what is on screen."""
-    staged = st.session_state.get("staged", {}) or {}
-    ppd_by_name = {ai_chat.safe_stem(Path(v).name): v for v in staged.values()
-                   if str(v).lower().endswith(".ppd") and Path(v).exists()}
-    ppd_paths = {str(r["name"]): ppd_by_name[str(r["name"])] for r in results
-                 if str(r["name"]) in ppd_by_name}
+def _ask_claude_panel(results, display_mode="(no recordings)"):
+    """The Ask Claude panel, given what is loaded and what is on screen."""
     ss = st.session_state
     fed_map = {i: ss.get(f"fed_map_{i}") for i in range(len(results))}
     view = {"display mode": display_mode}
@@ -3001,15 +2996,16 @@ def _ai_chat_panel(results, display_mode="(no recordings)"):
     if display_mode == "Group analysis" and ss.get("grp_view") == "Event response & signal check" \
             and ss.get("sc_last"):
         view["signal check on screen"] = {k: ss["sc_last"][k] for k in ("event", "signal", "baseline", "response")}
-    ai_chat.render_panel(results, FED_DATA, roi_name, ppd_paths=ppd_paths, view=view, fed_map=fed_map,
-                         sessions=ss.get("fed_sessions"), pellet_mg=ss.get("fed_mg"),
-                         groups=ss.get("grp_groups"), events=events, bouts=ss.get("file_events"))
+    view["looking at"] = ", ".join(view.pop("focus_default", [])) or None
+    ask_claude.render_panel(results, FED_DATA, roi_name, view=view, fed_map=fed_map,
+                            sessions=ss.get("fed_sessions"), pellet_mg=ss.get("fed_mg"),
+                            groups=ss.get("grp_groups"), events=events)
 
 
 if not results:
     st.info("Upload a `.ppd` or `.csv` file, then click **Run / refresh analysis**.")
     if FED_DATA is not None and not FED_DATA.events.empty:
-        _ai_chat_panel([])
+        _ask_claude_panel([])
         st.markdown("### Feeding (FED3), without photometry")
         fed_view.render([], FED_DATA, roi_name, lambda d: d, max_points=MAX_POINTS,
                         height_mult=1.0, config=PLOTLY_CONFIG)
@@ -3052,7 +3048,7 @@ else:
             "Analysis level", th.LEVELS, key="ui_level", width="stretch", label_visibility="collapsed",
             help="Simple: raw signals, dF/F and z-score with the sliding mean, feeding graphs and group means. "
                  "Advanced: everything, including custom baselines, lights on/off, rhythms and fluctuations, "
-                 "actograms, meal statistics, signal checks, combining or cutting recordings and Ask AI.")
+                 "actograms, meal statistics, signal checks, combining or cutting recordings and Ask Claude.")
     if st.session_state.get("ui_level") in th.LEVELS:
         st.session_state["_ui_last"] = st.session_state["ui_level"]
     th.note("<b>Simple</b>: raw signals, dF/F, z-score and sliding mean, feeding and group graphs. Switch to "
@@ -3085,7 +3081,7 @@ else:
         _v = filter_visual_window(_df, start_sec, end_sec) if use_window else _df
         return apply_visual_exclusions(_v, roi_name, visual_exclusions, mode=exclusion_mode_code)
 
-    _ai_slot = st.container()
+    _claude_slot = st.container()
 
     if display_mode == "Side-by-side graphs":
         gt.render_workspace(
@@ -3685,8 +3681,8 @@ else:
     )
 
     if not th.is_simple():
-        with _ai_slot:
-            _ai_chat_panel(results, display_mode)
+        with _claude_slot:
+            _ask_claude_panel(results, display_mode)
 
 
 th.footer()

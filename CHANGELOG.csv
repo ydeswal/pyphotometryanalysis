@@ -21,3 +21,4 @@ version,date,commit,summary
 1.9.0,2026-12-10,8e10c17,"Statistical fixes from the methods review; Douglass et al. 2025 pipeline kept as the default"
 2.0.0,2026-12-10,8c0f15a,"Linear maze: reads the lab's event sheets, lines trials up with each recording and overlays them per mouse"
 2.1.0,2026-12-11,8c0f15a,"Linear maze analysis: door-to-end trials, first success vs failures, retrieval window, slopes with best-fit lines, any-column event CSVs, and group colour bars on the heatmap"
+2.2.0,2026-12-11,e8887c8,"Ask AI panel removed (no API key needed any more); new Ask Claude panel opens claude.ai with a summary of the loaded analysis and your question"

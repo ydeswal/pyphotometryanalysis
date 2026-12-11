@@ -34,7 +34,7 @@ sidebar under *Graph display*. The maths is under **Methods & math** in the app.
 
 **Simple / Advanced** (the big switch above the graphs): Simple shows the raw signals, dF/F, z-score with its sliding
 mean, the feeding graphs and group means; Advanced adds everything else (custom baselines, lights on/off, rhythms and
-fluctuations, actograms, meal statistics, signal checks, combining or cutting recordings, Ask AI).
+fluctuations, actograms, meal statistics, signal checks, combining or cutting recordings, Ask Claude).
 
 **✂️ Crop to a time window** (sidebar) cuts every graph and table to the same window. Type the time since the start
 (`0:30:00`, `1h30m`) or a clock time (`2:30 PM`, `11/29 2:30 PM`). Keep the original times or restart the clock at 0,
@@ -48,14 +48,13 @@ or pick it under *Saved analyses on this computer*, and everything comes back wi
 the website, use **Download the analysis file** and open it with the upload box in the same panel.
 
 Files are small (about 1–2 MB per day-long recording) because the original recordings are left out unless you
-tick *Include the original recordings*. FED3 files are always kept. API keys are never saved.
+tick *Include the original recordings*. FED3 files are always kept.
 
-## Optional: Ask AI panel
+## Ask Claude
 
-Put your own key in a file called `secrets.toml` (Mac: in `~/Library/Application Support/PyPhotometry Analysis`;
-Windows: in the `.streamlit` folder). Never share or commit this file.
-
-    GEMINI_API_KEY = "your key"
+**Ask Claude** (Advanced, above the graphs) opens claude.ai in a new tab with a summary of what is loaded and your
+question already typed in. You chat with your own Claude account (a free one works). No key or password goes in
+this app, and nothing is sent until you press send in Claude. It works the same in the local app and on the website.
 
 ## Files
 

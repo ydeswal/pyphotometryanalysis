@@ -414,37 +414,26 @@ div[data-testid="stDataFrame"], .stDataFrame {
 }
 
 /* =========================================================================
-   7. THE AI PANEL - the one place with a second colour
+   7. THE ASK CLAUDE PANEL - the one place with a second colour
    ========================================================================= */
-.st-key-ai-panel > [data-testid="stLayoutWrapper"] > [data-testid="stExpander"] {
+.st-key-claude-panel > [data-testid="stLayoutWrapper"] > [data-testid="stExpander"] {
   border: 1px solid #c7d2fe !important;
   background: #ffffff !important;
   box-shadow: none !important;
 }
-.st-key-ai-panel > [data-testid="stLayoutWrapper"] > [data-testid="stExpander"] > details > summary {
+.st-key-claude-panel > [data-testid="stLayoutWrapper"] > [data-testid="stExpander"] > details > summary {
   background: #f5f7ff !important;
 }
-.st-key-ai-panel > [data-testid="stLayoutWrapper"] > [data-testid="stExpander"] > details > summary:hover {
+.st-key-claude-panel > [data-testid="stLayoutWrapper"] > [data-testid="stExpander"] > details > summary:hover {
   background: #eef1ff !important;
 }
-.st-key-ai-panel > [data-testid="stLayoutWrapper"] > [data-testid="stExpander"] > details > summary,
-.st-key-ai-panel > [data-testid="stLayoutWrapper"] > [data-testid="stExpander"] > details > summary p,
-.st-key-ai-panel > [data-testid="stLayoutWrapper"] > [data-testid="stExpander"] > details > summary span {
+.st-key-claude-panel > [data-testid="stLayoutWrapper"] > [data-testid="stExpander"] > details > summary,
+.st-key-claude-panel > [data-testid="stLayoutWrapper"] > [data-testid="stExpander"] > details > summary p,
+.st-key-claude-panel > [data-testid="stLayoutWrapper"] > [data-testid="stExpander"] > details > summary span {
   color: #3730a3 !important; font-weight: 600;
 }
-.st-key-ai-panel [data-testid="stChatInput"] > div {
-  border-color: #c7d2fe !important;
-}
-.st-key-ai-panel > [data-testid="stLayoutWrapper"] > [data-testid="stExpander"] > details > div {
-  background: #f1f5f9 !important;          /* chat area: soft slate, set apart from the white page cards */
-}
-.st-key-ai-panel [data-testid="stChatMessage"] {
-  background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 0.7rem 0.9rem;
-  margin-bottom: 0.5rem;
-}
-.st-key-ai-panel [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]),
-.st-key-ai-panel [data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-user"]) {
-  background: #eef2ff; border-color: #c7d2fe;
+.st-key-claude-panel > [data-testid="stLayoutWrapper"] > [data-testid="stExpander"] > details > div {
+  background: #f1f5f9 !important;          
 }
 
 [data-testid="stAlert"] { border-radius: 8px; }
