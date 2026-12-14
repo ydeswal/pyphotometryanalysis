@@ -40,7 +40,7 @@ RESTART_WHY = {
     "ResetButton": "reset button pressed",
 }
 
-__all__ = ["FedData", "load_fed", "animal_from_name", "intake_bins", "find_meals",
+__all__ = ["FedData", "load_fed", "animal_from_name", "resolve_animal", "intake_bins", "find_meals",
            "rolling_rate", "window_means", "aligned_matrix", "permutation_test",
            "to_seconds", "PELLET_MG_DEFAULT", "health_intervals", "health_points",
            "health_summary", "HEALTH_LABELS", "is_health_event"]
@@ -74,6 +74,24 @@ def guess_animal(name, animals, subject_id=""):
         if g and g in canon:
             return canon[g]
     return None
+
+
+def resolve_animal(name, animals):
+    """The FED animal ID that a typed animal name refers to, or None.
+
+    An exact (case-insensitive) match wins. Otherwise a short name such as 'p1' links to the one FED ID that starts
+    with it followed by a separator ('p1_8424g', 'p9-8610b'), so typing the short mouse name keeps its FED data.
+    'p1' never links to 'p10' or 'p12', and a short name that fits two IDs links to neither."""
+    if name is None:
+        return None
+    low = str(name).strip().lower()
+    if not low:
+        return None
+    canon = {str(a).lower(): a for a in animals}
+    if low in canon:
+        return canon[low]
+    hits = [a for k, a in canon.items() if k.startswith(low) and len(k) > len(low) and not k[len(low)].isalnum()]
+    return hits[0] if len(hits) == 1 else None
 
 
 def _ts(text):

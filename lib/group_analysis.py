@@ -63,15 +63,17 @@ def make_member(name, animal, group, t, y, clock_start, fed=None, sessions=None,
     m = {"name": str(name), "animal": animal, "group": str(group or "All"), "t": None, "y": None,
          "cs": pd.Timestamp(clock_start) if clock_start is not None else None, "pellets": np.array([]),
          "cov": [], "fit_r2": fit_r2, "control": control, "grams": float(pellet_grams), "events": [],
-         "event_t": None}
+         "event_t": None, "fed_id": None}
     if t is not None:
         t = np.asarray(t, float)
         y = np.asarray(y, float)
         o = np.argsort(t, kind="stable")
         m["t"], m["y"] = t[o], y[o]
-    if fed is not None and animal and animal in fed.animals and m["cs"] is not None:
-        m["pellets"] = np.sort(fed3.to_seconds(fed.times(animal, "pellet", sessions), m["cs"]))
-        cov = fed.coverage_of(animal, sessions)
+    fed_id = fed3.resolve_animal(animal, fed.animals) if fed is not None and animal else None
+    if fed_id is not None and m["cs"] is not None:
+        m["fed_id"] = fed_id
+        m["pellets"] = np.sort(fed3.to_seconds(fed.times(fed_id, "pellet", sessions), m["cs"]))
+        cov = fed.coverage_of(fed_id, sessions)
         m["cov"] = list(zip(fed3.to_seconds(cov["start"], m["cs"]), fed3.to_seconds(cov["stop"], m["cs"])))
     return m
 

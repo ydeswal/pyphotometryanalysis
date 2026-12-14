@@ -831,7 +831,7 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
             st.caption("Paired (same animal in more than one group): " + ", ".join(f"`{a}`" for a in paired.index)
                        + ". If these are different mice, rename them.")
         if animals:
-            unmatched = sorted(set(inc["animal"]) - {str(a) for a in animals})
+            unmatched = sorted(a for a in set(inc["animal"]) if fed3.resolve_animal(a, animals) is None)
             if unmatched:
                 st.caption("Not linked to FED3 data (name is not a FED3 ID): " +
                            ", ".join(f"`{a}`" for a in unmatched))
@@ -1057,7 +1057,7 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
 
     fed_members = list(members)
     if fed_only and animals and alignment.startswith(("Clock", "Time of day")):
-        have = {m["animal"] for m in members}
+        have = {m.get("fed_id") or m["animal"] for m in members}
         dflt = ed["group"].mode().iat[0] if not ed["group"].mode().empty else "All"
         for an in animals:
             if an in have:
@@ -2442,6 +2442,10 @@ def _avg_response_view(members, norm, base_min, bl_end, alignment, ref, gap, min
         pre = max(pre, -min(renorm[0], base[0]) + 10)
         post = max(post, resp[1] + 10)
     R, EV = [], []
+    # One time step for every recording: recordings exported at different rates (e.g. 2 Hz and 1 Hz) otherwise give
+    # traces of different lengths that cannot be averaged together.
+    steps = [float(np.median(np.diff(m["t"]))) for m in members if m["t"] is not None and len(m["t"]) > 1]
+    dt = max(max(steps, default=0.0), (pre + post) / 1500.0)
     for m in members:
         if m["t"] is None:
             continue
@@ -2451,7 +2455,6 @@ def _avg_response_view(members, norm, base_min, bl_end, alignment, ref, gap, min
         a, b = ga.window_of(m)
         on = on[(on >= a) & (on <= b)]
         y = _normalised(m, norm, base_min, bl_end, alignment, ref)
-        dt = max(float(np.median(np.diff(m["t"]))), (pre + post) / 1500.0)
         r = lg.event_response(m["t"], y, on, pre, post, renorm, base, resp, dt=dt)
         if r["n"]:
             sizes = {}
