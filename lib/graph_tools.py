@@ -1199,8 +1199,11 @@ def render_workspace(results, roi, prepare_df, colors=None, max_points=12_000,
     if not xs:
         st.warning("No data in this time window.")
         return
-    x0 = win[0] if win else min(float(np.nanmin(x)) for x in xs)
-    x1 = win[1] if win else max(float(np.nanmax(x)) for x in xs)
+    # Fit the time axis to the recordings actually shown (the window slider spans every loaded recording).
+    x0 = min(float(np.nanmin(x)) for x in xs)
+    x1 = max(float(np.nanmax(x)) for x in xs)
+    if win:
+        x0, x1 = max(x0, win[0]), min(x1, win[1])
     vals, labels = time_ticks(x0, x1, ref)
     x_title = "Clock time" if ref is not None else "Elapsed (h:m:s)"
     for p, (r, cc) in enumerate(cells):
