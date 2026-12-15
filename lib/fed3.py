@@ -409,6 +409,15 @@ def load_fed(paths, workdir):
         out.events = pd.DataFrame(columns=["animal", "session", "kind", "event", "time", "fed"])
 
     cov = pd.DataFrame(cov_rows)
+    if not cov.empty:
+        # Session-name times are whole seconds; event times carry milliseconds. Use one
+        # nanosecond datetime column so filling a gap below never loses precision
+        # (pandas 3 refuses to put a millisecond time into a seconds-resolution column).
+        for c in ("start", "stop"):
+            vals = [pd.Timestamp(v).tz_localize(None) if pd.notna(v) and pd.Timestamp(v).tzinfo else v
+                    for v in cov[c]]
+            cov[c] = pd.to_datetime(pd.Series(vals, index=cov.index, dtype=object),
+                                    errors="coerce").astype("datetime64[ns]")
     if not cov.empty and not out.events.empty:
         for i, r in cov.iterrows():
             e = out.events[(out.events["animal"] == r["animal"]) & (out.events["session"] == r["session"])]
