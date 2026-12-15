@@ -5,6 +5,7 @@ import math
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
 
 try:
@@ -895,10 +896,9 @@ def chart_block(fig, key, *, max_points=12_000, clock_start=None, x_unit_sec=1.0
             st.session_state[f"{key}_pts"] = pts = []
             st.session_state.pop(f"{key}_last", None)
         for i, p in enumerate(pts[:2]):
-            fig.add_vline(x=p / x_unit_sec, line=dict(color=_RULER_COLORS[i], width=2, dash="dash"))
+            _ws_vline(fig, p / x_unit_sec, color=_RULER_COLORS[i], width=2, dash="dash")
         if len(pts) == 2:
-            fig.add_vrect(x0=min(pts) / x_unit_sec, x1=max(pts) / x_unit_sec,
-                          fillcolor="rgba(15,118,110,0.08)", line_width=0, layer="below")
+            _ws_vline(fig, (min(pts) / x_unit_sec, max(pts) / x_unit_sec), fillcolor="rgba(15,118,110,0.08)")
 
     lighten_figure(fig, max_points)
     if time_hover and x_unit_sec == 1.0:
@@ -1022,125 +1022,201 @@ def _panel_series(df, roi, kind, smooth_sec):
     return t, y, unit, is_peak
 
 
+RAW_BOTH = "Raw 465 + 405"
+WS_LAYOUTS = ("Side by side", "Top / bottom", "Grid 2×2")
+RAW_FULL_SCALE = (0.0, 3.3)
+
+
+def _ws_grid(layout, n):
+    """(rows, cols, [(row, col) for each panel]) for a workspace layout."""
+    if layout == "Top / bottom":
+        return n, 1, [(i + 1, 1) for i in range(n)]
+    if layout == "Grid 2×2" and n > 2:
+        return 2, 2, [(i // 2 + 1, i % 2 + 1) for i in range(n)]
+    return 1, n, [(1, i + 1) for i in range(n)]
+
+
+def _ws_vline(fig, x, fillcolor=None, **line):
+    """A vertical line at x (or a band when x is (start, end) seconds and fillcolor is given) in every
+    subplot; add_vline alone draws only in the first one."""
+    axes = [k for k in fig.layout if k.startswith("xaxis")] or ["xaxis"]
+    for ax in axes:
+        anchor = getattr(fig.layout[ax], "anchor", None) or "y"
+        ref = dict(xref=ax.replace("axis", ""), yref=f"{anchor} domain", y0=0, y1=1)
+        if fillcolor:
+            fig.add_shape(type="rect", x0=x[0], x1=x[1], fillcolor=fillcolor, line_width=0,
+                          layer="below", **ref)
+        else:
+            fig.add_shape(type="line", x0=x, x1=x, line=line, **ref)
+
+
 def render_workspace(results, roi, prepare_df, colors=None, max_points=12_000,
                      height=430, config=None):
-    """2-6 graphs side by side; every panel has its own recording and graph."""
+    """2-4 graphs in one linked figure: side by side, top / bottom or a 2 x 2 grid."""
     if not results:
         st.info("Run an analysis first.")
         return
+    colors = colors or {}
     names = [str(r["name"]) for r in results]
     starts = {i: clock_start_of(r["df"], r.get("settings")) for i, r in enumerate(results)}
     has_clock = all(v is not None for v in starts.values())
 
-    c = st.columns([1, 1, 1.4, 1.4])
-    n = int(c[0].number_input("Graphs", 2, 6, 2, 1, key="ws_n"))
-    per_row = int(c[1].selectbox("Per row", [1, 2, 3], index=1, key="ws_cols"))
-    axis = c[2].radio("Time axis", ["Elapsed", "Clock time"] if has_clock else ["Elapsed"],
-                      horizontal=True, key="ws_axis",
-                      help="Clock time lines recordings up by time of day; elapsed by "
-                           "time since each recording started.")
+    c = st.columns([0.9, 1.6, 1.2, 1.2, 1.3])
+    n = int(c[0].segmented_control("Graphs", [2, 3, 4], default=2, key="ws_n2") or 2)
+    layout = c[1].segmented_control(
+        "Layout", list(WS_LAYOUTS), default=WS_LAYOUTS[0], key="ws_layout",
+        help="Side by side: graphs in one row. Top / bottom: stacked, sharing one time axis along the "
+             "bottom, so each graph is as wide as the screen. Grid 2×2: two rows of two.") or WS_LAYOUTS[0]
+    raw_scale = c[2].segmented_control(
+        "Raw y-axis", ["Full 0–3.3 V", "Fit to data"], default="Full 0–3.3 V", key="ws_rawscale",
+        help="For the raw graphs. Full 0–3.3 V shows the whole range of the pyPhotometry input, so you see "
+             "where 465 and 405 sit and how close they come to the limits. Fit to data zooms in on the "
+             "traces.") or "Full 0–3.3 V"
+    axis = c[3].segmented_control(
+        "Time axis", ["Elapsed", "Clock time"] if has_clock else ["Elapsed"], default="Elapsed",
+        key="ws_axis2", help="Clock time lines recordings up by time of day; elapsed by time since each "
+                             "recording started.") or "Elapsed"
     import signal_check as _sc
     _dur = max(float(pd.to_numeric(r["df"]["time_sec"], errors="coerce").max()
                      - pd.to_numeric(r["df"]["time_sec"], errors="coerce").min()) for r in results)
     _on, _w, _why = _sc.recommend_smoothing(_dur)
-    smooth_min = c[3].number_input("Running-mean window (min)", 0.05, 240.0, float(round(_w / 60.0, 2)), 0.5,
+    smooth_min = c[4].number_input("Running-mean window (min)", 0.05, 240.0, float(round(_w / 60.0, 2)), 0.5,
                                    key=f"ws_smooth_{_w:g}",
-                                   help="Used by the 'running mean' graph types. Recommended for these "
+                                   help="Used by the 'running mean' graph type. Recommended for these "
                                         "recordings: " + _why + " " + _sc.SMOOTHING_HELP)
 
-    o = st.columns([1.2, 1.2, 2])
-    link = o[0].checkbox("Same time window in every graph", value=True, key="ws_link")
+    o = st.columns([1.1, 1.3, 2.6])
+    link = o[0].checkbox("Zoom and pan together", value=True, key="ws_link",
+                         help="Zooming or dragging one graph moves the others to the same time.")
     match_y = o[1].checkbox("Same y-scale for the same graph type", value=True, key="ws_matchy")
 
+    if axis == "Clock time":
+        ref = min(starts.values())
+        offs = {i: (starts[i] - ref).total_seconds() for i in starts}
+    else:
+        ref, offs = None, {i: 0.0 for i in starts}
+    t_lo = min(offs[i] + float(pd.to_numeric(r["df"]["time_sec"], errors="coerce").min())
+               for i, r in enumerate(results))
+    t_hi = max(offs[i] + float(pd.to_numeric(r["df"]["time_sec"], errors="coerce").max())
+               for i, r in enumerate(results))
     win = None
-    if link:
+    if t_hi > t_lo:
         if axis == "Clock time":
-            lo = min(starts[i] + pd.Timedelta(seconds=float(results[i]["df"]["time_sec"].min()))
-                     for i in starts)
-            hi = max(starts[i] + pd.Timedelta(seconds=float(results[i]["df"]["time_sec"].max()))
-                     for i in starts)
-            lo, hi = lo.to_pydatetime().replace(microsecond=0), hi.to_pydatetime().replace(microsecond=0)
-            if hi > lo:
-                win = o[2].slider("Time window (clock)", min_value=lo, max_value=hi, value=(lo, hi),
-                                  format="MM-DD HH:mm", key="ws_win_clock")
+            lo_dt = (ref + pd.Timedelta(seconds=t_lo)).floor("s").to_pydatetime()
+            hi_dt = (ref + pd.Timedelta(seconds=t_hi)).ceil("s").to_pydatetime()
+            if hi_dt > lo_dt:
+                w = o[2].slider("Time window (clock)", min_value=lo_dt, max_value=hi_dt, value=(lo_dt, hi_dt),
+                                format="MM-DD HH:mm", key="ws_win_clock")
+                win = ((pd.Timestamp(w[0]) - ref).total_seconds(), (pd.Timestamp(w[1]) - ref).total_seconds())
         else:
-            dur_h = max(float(r["df"]["time_sec"].max()) for r in results) / 3600.0
-            if dur_h > 0:
-                w = o[2].slider("Time window (elapsed hours)", 0.0, float(np.ceil(dur_h * 100) / 100),
-                                (0.0, float(np.ceil(dur_h * 100) / 100)), 0.01, key="ws_win_el")
-                win = (w[0] * 3600.0, w[1] * 3600.0)
+            top = float(np.ceil(t_hi / 36.0) / 100)
+            w = o[2].slider("Time window (elapsed hours)", 0.0, top, (0.0, top), 0.01, key="ws_win_el")
+            win = (w[0] * 3600.0, w[1] * 3600.0)
 
-    choices = []
+    picks = st.columns(n, gap="small") if n <= 4 else st.columns(4)
+    prepared, choices = {}, []
     for p in range(n):
-        choices.append(None)
-    grid = []
-    for row0 in range(0, n, per_row):
-        grid.append(st.columns(min(per_row, n - row0), gap="medium"))
-    prepared = {}
-    for p in range(n):
-        col = grid[p // per_row][p % per_row]
-        with col:
-            st.markdown(f"**Graph {p + 1}**")
-            ci = st.columns(2)
-            rec = ci[0].selectbox("Recording", range(len(names)), index=p % len(names) if len(names) > 1 else 0,
-                                  format_func=lambda i: names[i], key=f"ws_rec_{p}")
-            if rec not in prepared:
-                prepared[rec] = prepare_df(results[rec]["df"])
-            df = prepared[rec]
-            kinds = list(panel_types(df, roi))
-            if not kinds:
-                st.warning(f"No photometry columns for ROI '{roi}'.")
-                continue
-            default = ("dF/F (%)" if p % 2 == 0 else "z-score (dF/F)") if len(names) == 1 else \
-                ("dF/F (%)" if "dF/F (%)" in kinds else kinds[0])
-            kind = ci[1].selectbox("Graph", kinds, index=kinds.index(default) if default in kinds else 0,
-                                   key=f"ws_kind_{p}")
-            t, y, unit, is_peak = _panel_series(df, roi, kind, smooth_min * 60.0)
-            cs = starts.get(rec)
-            if win is not None:
-                if axis == "Clock time":
-                    a = (pd.Timestamp(win[0]) - cs).total_seconds()
-                    b = (pd.Timestamp(win[1]) - cs).total_seconds()
-                else:
-                    a, b = win
-                keep = (t >= a) & (t <= b)
-                t, y = t[keep], y[keep]
-            choices[p] = dict(rec=rec, kind=kind, t=t, y=y, unit=unit, is_peak=is_peak, cs=cs)
+        with picks[p]:
+            with st.container(border=True):
+                ci = st.columns([1.4, 1])
+                rec = ci[0].selectbox(f"Graph {p + 1}", range(len(names)),
+                                      index=p % len(names) if len(names) > 1 else 0,
+                                      format_func=lambda i: names[i], key=f"ws_rec_{p}")
+                if rec not in prepared:
+                    prepared[rec] = prepare_df(results[rec]["df"])
+                df = prepared[rec]
+                kinds = list(panel_types(df, roi))
+                if f"{roi}_sig_raw" in df.columns and f"{roi}_uv_raw" in df.columns:
+                    kinds.insert(0, RAW_BOTH)
+                if not kinds:
+                    st.warning(f"No photometry columns for ROI '{roi}'.")
+                    continue
+                default = ("dF/F (%)" if p % 2 == 0 else "z-score (dF/F)") if len(names) == 1 else \
+                    ("dF/F (%)" if "dF/F (%)" in kinds else kinds[0])
+                kind = ci[1].selectbox("Graph", kinds, index=kinds.index(default) if default in kinds else 0,
+                                       key=f"ws_kind_{p}")
+        if kind == RAW_BOTH:
+            t, y, unit, _ = _panel_series(df, roi, "465 raw", 0.0)
+            _, y2, _, _ = _panel_series(df, roi, "405 raw", 0.0)
+            series = [("465 raw", y, colors.get("sig_raw", "#0072B2")),
+                      ("405 raw", y2, colors.get("uv_raw", "#009E73"))]
+        else:
+            t, y, unit, _ = _panel_series(df, roi, kind, smooth_min * 60.0)
+            series = [(kind, y, colors.get("dff" if "dF/F" in kind else "z_smooth" if "z" in kind
+                                           else "sig_raw", "#0072B2"))]
+        t = t + offs[rec]
+        if win is not None:
+            keep = (t >= win[0]) & (t <= win[1])
+            t = t[keep]
+            series = [(nm, yy[keep], col) for nm, yy, col in series]
+        choices.append(dict(rec=rec, kind=kind, t=t, series=series, unit=unit))
+
+    if not choices:
+        return
+    rows, cols, cells = _ws_grid(layout, len(choices))
+    titles = [f"<b>{names[ch['rec']]}</b> · {ch['kind']}" for ch in choices]
+    stacked = layout == "Top / bottom"
+    fig = make_subplots(rows=rows, cols=cols, subplot_titles=titles,
+                        shared_xaxes="all" if link else False,
+                        horizontal_spacing=0.06 if cols > 1 else 0.02,
+                        vertical_spacing=(0.045 if link else 0.09) if stacked else 0.12)
+
+    def _ylabel(ch):
+        if ch["kind"] == RAW_BOTH:
+            return "Raw (V)"
+        return ch["kind"] + (f" ({ch['unit']})" if ch["unit"] and ch["unit"] not in ch["kind"] else "")
 
     yr = {}
-    if match_y:
-        for ch in choices:
-            if ch is None or not np.isfinite(ch["y"]).any():
-                continue
-            lo, hi = float(np.nanmin(ch["y"])), float(np.nanmax(ch["y"]))
-            a, b = yr.get(ch["kind"], (lo, hi))
-            yr[ch["kind"]] = (min(a, lo), max(b, hi))
+    for ch in choices:
+        for _, yy, _ in ch["series"]:
+            if yy.size and np.isfinite(yy).any():
+                lo, hi = float(np.nanmin(yy)), float(np.nanmax(yy))
+                a, b = yr.get(ch["kind"], (lo, hi))
+                yr[ch["kind"]] = (min(a, lo), max(b, hi))
 
-    for p, ch in enumerate(choices):
-        if ch is None:
-            continue
-        with grid[p // per_row][p % per_row]:
-            if ch["t"].size == 0:
-                st.warning("No data in this time window.")
-                continue
-            color = (colors or {}).get("dff" if "dF/F" in ch["kind"] else
-                                       "z_smooth" if "z" in ch["kind"] else "sig_raw", "#0072B2")
-            fig = go.Figure(go.Scatter(x=ch["t"], y=ch["y"], mode="lines", name=ch["kind"],
-                                       line=dict(color=color, width=1.2)))
-            cs = ch["cs"] if axis == "Clock time" else None
-            vals, labels = time_ticks(float(np.nanmin(ch["t"])), float(np.nanmax(ch["t"])), cs)
-            fig.update_layout(height=height, margin=dict(l=60, r=15, t=36, b=50),
-                              template="plotly_white", showlegend=False, hovermode="x unified",
-                              dragmode="pan", title=dict(text=f"{names[ch['rec']]} · {ch['kind']}",
-                                                         font=dict(size=13)))
-            fig.update_xaxes(title_text="Clock time" if cs is not None else "Elapsed (h:m:s)",
-                             tickvals=vals, ticktext=labels, showgrid=True, gridcolor="#e5e7eb")
-            fig.update_yaxes(title_text=f"{ch['kind']}" + (f" ({ch['unit']})" if ch["unit"] and ch["unit"] not in ch["kind"] else ""),
-                             showgrid=True, gridcolor="#e5e7eb")
-            if ch["kind"] in yr:
-                lo, hi = yr[ch["kind"]]
-                pad = 0.05 * (hi - lo if hi > lo else 1.0)
-                fig.update_yaxes(range=[lo - pad, hi + pad])
-            chart_block(fig, key=f"ws_{p}_{ch['rec']}_{ch['kind']}", max_points=max_points,
-                        clock_start=ch["cs"], peaks=True, peak_default_on=False,
-                        config=config, compact=per_row > 1)
+    legend_done = set()
+    for p, (ch, (r, cc)) in enumerate(zip(choices, cells)):
+        for nm, yy, col in ch["series"]:
+            two = len(ch["series"]) > 1
+            fig.add_trace(go.Scattergl(
+                x=ch["t"], y=yy, mode="lines", line=dict(color=col, width=1.1),
+                name=f"Graph {p + 1} · {names[ch['rec']]} · {nm}", legendgroup=nm, showlegend=False,
+                hovertemplate=f"{nm}: %{{y:.4g}}<extra>{p + 1}</extra>"), row=r, col=cc)
+            if two and nm not in legend_done:
+                legend_done.add(nm)
+                fig.add_trace(go.Scatter(x=[None], y=[None], mode="lines", name=nm, legendgroup=nm,
+                                         line=dict(color=col, width=2), hoverinfo="skip"), row=r, col=cc)
+        fig.update_yaxes(title_text=_ylabel(ch), showgrid=True, gridcolor="#e5e7eb", zeroline=False,
+                         row=r, col=cc)
+        if ch["kind"] == RAW_BOTH and raw_scale.startswith("Full"):
+            fig.update_yaxes(range=list(RAW_FULL_SCALE), dtick=0.5, row=r, col=cc)
+        elif match_y and ch["kind"] in yr:
+            lo, hi = yr[ch["kind"]]
+            pad = 0.05 * (hi - lo if hi > lo else 1.0)
+            fig.update_yaxes(range=[lo - pad, hi + pad], row=r, col=cc)
+
+    xs = [ch["t"] for ch in choices if ch["t"].size]
+    if not xs:
+        st.warning("No data in this time window.")
+        return
+    x0 = win[0] if win else min(float(np.nanmin(x)) for x in xs)
+    x1 = win[1] if win else max(float(np.nanmax(x)) for x in xs)
+    vals, labels = time_ticks(x0, x1, ref)
+    x_title = "Clock time" if ref is not None else "Elapsed (h:m:s)"
+    for p, (r, cc) in enumerate(cells):
+        bottom = r == rows or (r == rows - 1 and p + cols >= len(cells))
+        show_lbl = bottom or not (link and (stacked or rows > 1))
+        fig.update_xaxes(tickvals=vals, ticktext=labels, showgrid=True, gridcolor="#e5e7eb",
+                         showticklabels=show_lbl, title_text=x_title if show_lbl else None, row=r, col=cc)
+        if link:
+            fig.update_xaxes(range=[x0, x1], row=r, col=cc)
+    for a in fig.layout.annotations:
+        a.update(font=dict(size=13))
+    per = int(height * (0.72 if stacked else 1.0))
+    fig_h = per * rows + (60 if rows == 1 else 40)
+    fig.update_layout(height=fig_h + (24 if legend_done else 0),
+                      margin=dict(l=60, r=15, t=56 + (24 if legend_done else 0), b=50),
+                      template="plotly_white", hovermode="x unified", dragmode="zoom", showlegend=bool(legend_done),
+                      legend=dict(orientation="h", x=0, xanchor="left", y=1, yanchor="top", yref="container"))
+    chart_block(fig, key=f"ws_fig_{layout}_{len(choices)}", max_points=max_points,
+                clock_start=ref, peaks=True, peak_default_on=False, config=config)

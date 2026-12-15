@@ -136,9 +136,38 @@ code, kbd {
 /* =========================================================================
    3. LAYOUT
    ========================================================================= */
-.block-container { padding-top: 3.4rem; padding-bottom: 2rem; max-width: 1500px; }
+.block-container { padding-top: 3.4rem; padding-bottom: 2rem; padding-left: 2rem; padding-right: 2rem; max-width: none; }
+body:has(section[data-testid="stSidebar"][data-collapsed="true"]) .block-container { padding-left: 4.4rem; }
 [data-testid="stHeader"] { height: 2.75rem; }
-section[data-testid="stSidebar"] { min-width: 340px; }
+section[data-testid="stSidebar"][data-collapsed="false"] { min-width: 340px; }
+section[data-testid="stSidebar"][data-collapsed="true"] { min-width: 0 !important; }
+
+/* Settings panel: starts hidden; a big tab on the left edge opens it, and a labelled
+   button closes it. */
+[data-testid="stExpandSidebarButton"] {
+  position: fixed !important; left: 0; top: 96px; z-index: 1000;
+  width: auto !important; height: auto !important;
+  display: flex !important; align-items: center; gap: 0.5rem;
+  writing-mode: vertical-rl; transform: rotate(180deg);
+  padding: 1rem 0.7rem !important;
+  background: #2563eb !important; color: #ffffff !important;
+  border: none !important; border-radius: 0 12px 12px 0 !important;
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.35);
+  font-weight: 600; font-size: 0.95rem; cursor: pointer;
+}
+[data-testid="stExpandSidebarButton"]:hover { background: #1d4ed8 !important; }
+[data-testid="stExpandSidebarButton"] svg { transform: rotate(180deg); }
+[data-testid="stExpandSidebarButton"] * { color: #ffffff !important; }
+[data-testid="stExpandSidebarButton"]::after { content: "Settings & files"; white-space: nowrap; }
+[data-testid="stSidebarCollapseButton"] {
+  display: block !important; visibility: visible !important; opacity: 1 !important; width: auto !important;
+}
+[data-testid="stSidebarCollapseButton"] button {
+  width: auto !important; height: auto !important; display: flex !important; align-items: center; gap: 0.3rem;
+  padding: 0.35rem 0.7rem !important; border: 1px solid #cbd5e1 !important; border-radius: 8px !important;
+  background: #f1f5f9 !important; color: #0f172a !important; font-weight: 600; font-size: 0.85rem;
+}
+[data-testid="stSidebarCollapseButton"] button::after { content: "Hide panel"; white-space: nowrap; }
 section[data-testid="stSidebar"] > div { padding-top: 1rem; }
 
 /* =========================================================================
@@ -447,9 +476,35 @@ hr { margin: 1.1rem 0; border-color: #e2e8f0; }
 """
 
 
+_RESIZE_JS = """<script>
+(function () {
+  const w = window.parent, d = w.document;
+  if (w.__ppResizeWatch) return;
+  const main = d.querySelector('[data-testid="stMain"]') || d.querySelector('section.main');
+  if (!main) return;
+  w.__ppResizeWatch = true;
+  let last = main.getBoundingClientRect().width, timer = null;
+  const fire = () => w.dispatchEvent(new Event('resize'));
+  new ResizeObserver(() => {
+    const now = main.getBoundingClientRect().width;
+    if (Math.abs(now - last) < 2) return;
+    last = now; fire();
+    clearTimeout(timer); timer = setTimeout(fire, 400);
+  }).observe(main);
+})();
+</script>"""
+
+
+def watch_resize():
+    """When the settings panel opens or closes, tell every graph and table to re-measure its width."""
+    import streamlit.components.v1 as components
+    components.html(_RESIZE_JS, height=0)
+
+
 def inject_theme():
     """Apply the stylesheet. Call once, immediately after set_page_config."""
     st.markdown(_CSS, unsafe_allow_html=True)
+    watch_resize()
 
 
 def page_header(title, subtitle="", mark="FP", tags=()):

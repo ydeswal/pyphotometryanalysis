@@ -117,7 +117,7 @@ session_io.install()
 st.set_page_config(
     page_title="Photometry Analysis",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
 th.inject_theme()
@@ -3073,8 +3073,8 @@ else:
         ["One recording at a time", "Side-by-side graphs", "Feeding (FED3)", "Group analysis", "Linear maze analysis"],
         "display_mode",
         horizontal=True,
-        help=("Side-by-side: 2-6 graphs of your choice, from any recordings, next to each "
-              "other, with peak/trough tools and the time ruler in every graph."),
+        help=("Side-by-side: 2-4 graphs of your choice, from any recordings, side by side, top / bottom or "
+              "in a 2×2 grid. They zoom together, and raw 465 + 405 can be shown on the full 0–3.3 V scale."),
     )
 
     def _prepare_view(_df):
@@ -3086,7 +3086,7 @@ else:
     if display_mode == "Side-by-side graphs":
         gt.render_workspace(
             results, roi_name, _prepare_view,
-            colors={k: graph_color(k) for k in ("dff", "z_smooth", "sig_raw")},
+            colors={k: graph_color(k) for k in ("dff", "z_smooth", "sig_raw", "uv_raw")},
             max_points=MAX_POINTS, height=int(430 * height_mult), config=PLOTLY_CONFIG,
         )
 
