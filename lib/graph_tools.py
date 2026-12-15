@@ -161,12 +161,19 @@ def time_ticks(xmin, xmax, clock_start=None, target=8):
     abs0 = (c0 - c0.normalize()).total_seconds() + xmin
     first = math.ceil(abs0 / step) * step
     vals = np.arange(first, abs0 + span + 1e-9, step) - abs0 + xmin
+    import timeparse as tp
+    anchor = tp.anchor_for(c0)
+    t_lo, t_hi = c0 + pd.Timedelta(seconds=float(xmin)), c0 + pd.Timedelta(seconds=float(xmax))
+    days = t_hi.normalize() != t_lo.normalize() or t_lo.normalize() != anchor.normalize()
     labels = []
     for v in vals:
         ts = (c0 + pd.Timedelta(seconds=float(v))).round("ms")
         lab = fmt12(ts, decimals=0, date=False, seconds=step < 60)
         if ts.hour == 0 and ts.minute == 0 and ts.second == 0 or v == vals[0]:
-            lab = ts.strftime("%b %d<br>") + lab
+            if days:
+                lab = f"<b>Day {tp.day_of(ts, anchor)}</b> · {ts:%a %b} {ts.day}<br>" + lab
+            else:
+                lab = ts.strftime("%b %d<br>") + lab
         labels.append(lab)
     return vals, labels
 

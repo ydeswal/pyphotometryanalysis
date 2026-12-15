@@ -14,11 +14,10 @@ import streamlit as st
 
 import graph_tools as gt
 import photometry_core as pc
+import timeparse as tp
 
 KINDS = ["Auto (AM/PM or a date = clock time)", "Time since the recording started", "Clock time"]
 HOWS = ["Keep the original times (hide the rest)", "Restart the clock at 0 at the crop start"]
-_CLOCKY = re.compile(r"(am|pm|a\.m\.|p\.m\.|\d{1,4}[/-]\d{1,2}|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)",
-                     re.I)
 
 
 def _elapsed(text):
@@ -39,27 +38,10 @@ def _elapsed(text):
 
 
 def _clock(text, clock_start, duration=None, after=0.0):
-    if clock_start is None:
-        return None
-    s = str(text or "").strip()
-    s = re.sub(r"(?i)\b([ap])\.m\.", r"\1m", s)
-    has_date = bool(re.search(r"\d{1,4}[/-]\d{1,2}|[a-z]{3,}\s+\d", s, re.I))
-    cs = pd.Timestamp(clock_start)
-    try:
-        ts = pd.Timestamp(s)
-    except (ValueError, TypeError):
-        try:
-            ts = pd.Timestamp(f"{cs.year} {s}")
-        except (ValueError, TypeError):
-            return None
-    if has_date and not re.search(r"\d{4}", s):
-        ts = ts.replace(year=cs.year)
-    if not has_date:
-        tod = ts - ts.normalize()
-        cands = [(cs.normalize() + pd.Timedelta(days=d) + tod - cs).total_seconds() for d in range(-1, 9)]
-        inside = [c for c in cands if after - 1 <= c <= (duration or 0) + 1]
-        return min(inside) if inside else cands[1]
-    return (ts - cs).total_seconds()
+    w = tp.resolve(text, clock_start, duration, after)
+    if w.sec is None and w.error:
+        raise ValueError(w.error)
+    return w.sec
 
 
 def parse(text, clock_start, kind, duration=None, after=0.0):
@@ -67,7 +49,7 @@ def parse(text, clock_start, kind, duration=None, after=0.0):
     s = str(text or "").strip()
     if not s:
         return None
-    use_clock = kind == KINDS[2] or (kind == KINDS[0] and _CLOCKY.search(s))
+    use_clock = kind == KINDS[2] or (kind == KINDS[0] and tp.looks_like_clock(s))
     if use_clock:
         if clock_start is None:
             raise ValueError("this recording has no clock time; type the time since it started instead")
@@ -75,7 +57,7 @@ def parse(text, clock_start, kind, duration=None, after=0.0):
     else:
         v = _elapsed(s)
     if v is None:
-        raise ValueError(f"cannot read '{s}'. Use 0:30:00, 1h30m, 2:30 PM or 11/29 2:30 PM")
+        raise ValueError(f"cannot read '{s}'. Use 0:30:00, 1h30m, 2:30 PM, day 2, 2:30 PM or 11/29 2:30 PM")
     return float(v)
 
 
@@ -93,7 +75,7 @@ def windows(results, start_text, end_text, kind):
             errors.append(f"{r['name']}: {e}")
             continue
         a = 0.0 if a is None else a
-        while b is not None and b <= a and kind != KINDS[1] and _CLOCKY.search(str(end_text)) is not None \
+        while b is not None and b <= a and kind != KINDS[1] and tp.looks_like_clock(end_text) \
                 and b + 86400.0 - a <= 86400.0:
             b += 86400.0
         if b is not None and b <= a:
@@ -101,6 +83,12 @@ def windows(results, start_text, end_text, kind):
             continue
         out[str(r["name"])] = (a, b)
     return out, errors
+
+
+def _when(cs, sec):
+    """'Day 2 · Wed Nov 25, 2:00 AM' (day 1 = the date the recording started)."""
+    ts = pd.Timestamp(cs) + pd.Timedelta(seconds=float(sec))
+    return f"{tp.day_label(ts, tp.anchor_for(cs))}, {tp._clock_txt(ts)}"
 
 
 def describe(results, wins):
@@ -114,13 +102,15 @@ def describe(results, wins):
         dur = float(t.max()) if len(t) else 0.0
         bb = dur if b is None else min(b, dur)
         cs = gt.clock_start_of(r["df"], r.get("settings"))
-        multi = dur > 20 * 3600
-        when = (f"{gt.fmt_clock(cs, a, date=multi, decimals=0)} → {gt.fmt_clock(cs, bb, date=multi, decimals=0)}, "
-                if cs is not None else "")
         keep = max(0.0, bb - max(a, 0.0))
         if keep <= 0:
-            rows.append(f"`{r['name']}`: {when}outside this recording, so it is left out")
+            if cs is not None:
+                where = "after this recording ended" if a >= dur else "before this recording started"
+                rows.append(f"`{r['name']}`: {_when(cs, a)} is {where}, so it is left out")
+            else:
+                rows.append(f"`{r['name']}`: outside this recording, so it is left out")
             continue
+        when = f"{_when(cs, max(a, 0.0))} → {_when(cs, bb)}, " if cs is not None else ""
         rows.append(f"`{r['name']}`: {when}{gt.fmt_hms(max(a, 0.0), 0)} → {gt.fmt_hms(bb, 0)} of the recording "
                     f"({gt.fmt_hms(keep, 0)} kept)")
     return rows
@@ -248,12 +238,13 @@ def panel(results, desktop=None, clock_source="auto"):
                    help="Everything outside the window disappears from every graph, table and statistic "
                         "(single recordings, side-by-side, feeding and group analysis).")
     c = st.columns(2)
-    start = c[0].text_input("From", key="crop_from", placeholder="0:30:00 or 2:30 PM")
+    start = c[0].text_input("From", key="crop_from", placeholder="0:30:00, 2:30 PM or day 2, 2pm")
     end = c[1].text_input("To", key="crop_to", placeholder="blank = to the end")
     kind = st.radio("The times are", KINDS, key="crop_kind",
                     help="Time since start: 0:30:00, 90m, 1h30m or 5400 (seconds). Clock time: 2:30 PM, "
-                         "14:30, 11/29 2:30 PM. Auto treats anything with AM/PM or a date as clock time, so "
-                         "each recording is cut at the same moment of the day.")
+                         "14:30, day 2, 2:30 PM (day 1 is the date the recording started) or 11/29 2:30 PM. "
+                         "Auto treats anything with AM/PM, a day or a date as clock time, so each recording is "
+                         "cut at the same moment of the day.")
     how = st.radio("After cropping", HOWS, key="crop_how",
                    help="Keep the original times: the kept part shows its usual times and the rest is gone. "
                         "Restart at 0: the crop start becomes 00:00:00 and downloads start there too.")

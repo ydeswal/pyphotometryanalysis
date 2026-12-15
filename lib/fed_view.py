@@ -52,6 +52,94 @@ def signal_kinds(df, roi):
     return main + both + [k for k in types if k not in main]
 
 
+def ids_key(name):
+    """Session-state key of a recording's FED-mouse picker."""
+    return "fed_ids_" + re.sub(r"[^A-Za-z0-9_]+", "_", str(name))
+
+
+def _span_of(r):
+    cs = gt.clock_start_of(r["df"], r.get("settings"))
+    if cs is None:
+        return None, None
+    t = pd.to_numeric(r["df"]["time_sec"], errors="coerce")
+    return (cs + pd.Timedelta(seconds=float(t.min())), cs + pd.Timedelta(seconds=float(t.max()))) if len(t) else \
+        (None, None)
+
+
+def links_for(results, fed):
+    """{recording index: [FED IDs]} from each recording's picker (or the automatic match), the automatic
+    matches themselves, and {FED ID: the ID it is merged into} for mice that have more than one ID."""
+    ss = st.session_state
+    animals = list(fed.animals) if fed is not None else []
+    links, auto, alias = {}, {}, {}
+    for i, r in enumerate(results or []):
+        a, b = _span_of(r)
+        m = fed3.match_recording(r["name"], fed, a, b, (r.get("settings") or {}).get("subject_ID", ""))
+        auto[i] = m
+        k = ids_key(r["name"])
+        pend = ss.get("_pp_restore_widgets") or {}
+        if k in ss and not set(ss[k] or []) <= set(animals):
+            del ss[k]
+        if k in ss:
+            ids = list(ss[k] or [])
+        elif isinstance(pend.get(k), (list, tuple)) and set(pend[k]) <= set(animals):
+            ids = list(pend[k])          # an opened analysis: the picker is restored when it is drawn
+        else:
+            old = ss.get("fed_map_" + re.sub(r"[^A-Za-z0-9_]+", "_", str(r["name"])))
+            ids = [old] if old in animals else list(m.ids)
+        links[i] = ids
+    parent = {}
+
+    def root(x):
+        while parent.get(x, x) != x:
+            x = parent[x]
+        return x
+    for ids in links.values():
+        for other in ids[1:]:
+            ra, rb = root(ids[0]), root(other)
+            if ra != rb:
+                parent[rb] = ra
+    for x in list(parent):
+        alias[x] = root(x)
+    return links, auto, alias
+
+
+def _session_label(fed, session):
+    se = fed.sessions
+    if se is not None and not se.empty and "session" in se:
+        row = se[se["session"] == session]
+        if len(row) and pd.notna(row["start"].iloc[0]):
+            t = pd.Timestamp(row["start"].iloc[0])
+            return f"{session} (from {t:%b} {t.day}, {gt.fmt12(t, 0, date=False, seconds=False)})"
+    return str(session)
+
+
+def _add_events(fig, events, rows, label_row=1, xrange=None):
+    """Event lines (and shaded periods) typed in the sidebar, drawn across the given rows. A shaded period that
+    starts before `xrange` (lo, hi) is cut at its edge, so it never stretches the time axis."""
+    lo, hi = xrange if xrange else (-np.inf, np.inf)
+    for ev in events or []:
+        x0 = ev.get("start_sec")
+        if x0 is None or not np.isfinite(x0):
+            continue
+        col = ev.get("color") or "#dc2626"
+        x1 = ev.get("end_sec")
+        span = x1 is not None and np.isfinite(x1) and x1 > x0
+        line = lo - 1 <= x0 <= hi + 1
+        if not line and not span:
+            continue
+        for r in rows:
+            if span:
+                fig.add_vrect(x0=max(x0, lo), x1=min(x1, hi), fillcolor=col,
+                              opacity=float(ev.get("shade_alpha", 0.15)), line_width=0, layer="below", row=r, col=1)
+            if line:
+                fig.add_vline(x=x0, line=dict(color=col, width=1.6, dash="dot"),
+                              opacity=float(ev.get("alpha", 0.8)), row=r, col=1)
+        fig.add_annotation(x=max(x0, lo), y=1.0, yref="y domain", xanchor="left" if not line else "center",
+                           text=f"<b>{ev.get('name') or 'Event'}</b>", showarrow=False, yanchor="bottom",
+                           font=dict(color=col, size=11), bgcolor="rgba(255,255,255,0.8)", row=label_row, col=1)
+
+
 def _signal(df, roi, kind, smooth_min):
     """-> t, y (the main trace), unit, extra. extra is None or (y, label) of"""
     if kind == RAW_BOTH:
@@ -233,7 +321,7 @@ def _style(fig, height):
 
 def stacked_figure(t, y, sig_label, pellets_s, meals, bins, gaps, t0, t1, cs,
                    grams_each, bin_min, height, extra=None, time_mode="Clock time",
-                   has_recording=True, health=None):
+                   has_recording=True, health=None, events=None):
     title = sig_label + (f" and {extra[1]}" if extra is not None else "")
     has_h = health is not None and (len(health[0]) or len(health[1]))
     nrows = 3 if has_h else 2
@@ -292,12 +380,13 @@ def stacked_figure(t, y, sig_label, pellets_s, meals, bins, gaps, t0, t1, cs,
     fig.update_yaxes(title_text="pellets / bin", row=2, col=1, rangemode="tozero")
     fig.update_yaxes(title_text="cumulative (g)", row=2, col=1, secondary_y=True,
                      rangemode="tozero", showgrid=False)
+    _add_events(fig, events, rows=[1, 2], xrange=(t0, t1))
     return _style(fig, height)
 
 
 def overlay_figure(t, y, sig_label, pellets_s, retrieval_s, meals, rate_grid, rate,
                    gaps, t0, t1, cs, rate_win_min, height, extra=None, time_mode="Clock time",
-                   health=None):
+                   health=None, events=None):
     fig = make_subplots(specs=[[{"secondary_y": True}]])
     fig.add_trace(go.Scatter(x=t, y=y, mode="lines", name=sig_label,
                              line=dict(color=_SIG, width=1.1)), secondary_y=False)
@@ -346,6 +435,7 @@ def overlay_figure(t, y, sig_label, pellets_s, retrieval_s, meals, rate_grid, ra
     fig.update_xaxes(title_text=_axis_title(cs, time_mode))
     fig.update_yaxes(title_text=sig_label, secondary_y=False,
                      title_font=dict(color=_SIG) if extra is not None else None)
+    _add_events(fig, events, rows=[1], xrange=(t0, t1))
     return _style(fig, height)
 
 
@@ -380,11 +470,15 @@ def aligned_figure(mat, tax, unit_label, base, resp, title, height):
     return fig
 
 
-def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, config=None):
+def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, config=None, fed_raw=None,
+           events=None):
+    """fed: FED data with each mouse under one ID (see links_for / fed3.merge_ids); fed_raw: as read, for the
+    pickers. events(recording name, clock start) -> the sidebar's event lines for that recording."""
     if fed is None or fed.events.empty:
         st.info("Upload FED3 data in the sidebar (**FED3 feeding data**): the zipped "
                 "FED3_data folder, session folders' files, or individual *_data.csv files.")
         return
+    fed_raw = fed_raw if fed_raw is not None else fed
 
     for w in fed.warnings:
         st.markdown(f'<div class="pp-note warn">{w}</div>', unsafe_allow_html=True)
@@ -412,45 +506,76 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
 
     animals = fed.animals
     rec_names = [str(r["name"]) for r in results]
-    st.markdown("**Recording ↔ animal**")
+    links, auto, alias = links_for(results, fed_raw)
+    st.markdown("**Recording ↔ FED mouse**")
     mcols = st.columns(max(1, min(4, len(results) or 1)))
-    rec_of = {}
+    raw_ids = list(fed_raw.animals)
+    recs_of = {}
     for i, r in enumerate(results):
-        guess = fed3.guess_animal(r["name"], animals, (r.get("settings") or {}).get("subject_ID", ""))
-        opts = ["(none)"] + animals
-        mk = "fed_map_" + re.sub(r"[^A-Za-z0-9_]+", "_", rec_names[i])
-        if mk in st.session_state and st.session_state[mk] not in opts:
-            del st.session_state[mk]
-        a = mcols[i % len(mcols)].selectbox(rec_names[i], opts,
-                                            index=opts.index(guess) if guess in opts else 0,
-                                            key=mk)
-        if a != "(none)":
-            if a in rec_of:
-                st.warning(f"Two recordings are matched to {a}; the second is used.")
-            rec_of[a] = i
+        m = auto[i]
+        why = {"name": "matched by name", "part of the name": "matched by part of the name",
+               "number": "matched by the mouse number"}.get(m.how, "")
+        mcols[i % len(mcols)].multiselect(
+            rec_names[i], raw_ids, default=links[i], key=ids_key(rec_names[i]), placeholder="pick the mouse",
+            help="FED IDs of this recording's mouse. Filled in automatically: first by name (case, _ and - "
+                 "ignored, a short name such as p1 also fits p1_8424g), then, if no name fits, by the mouse number "
+                 "among the FEDs that were logging during the recording. Every file of that mouse whose real time "
+                 "overlaps the recording is used, from any session folder or day. Pick two IDs if one mouse was "
+                 "logged under two names; they are then read as one mouse everywhere.")
+        if m.ambiguous and not links[i]:
+            mcols[i % len(mcols)].markdown(
+                f'<div class="pp-note warn" style="font-size:0.82rem">Fits more than one mouse '
+                f'({", ".join(m.ambiguous)}), so nothing was linked. Pick one.</div>', unsafe_allow_html=True)
+        elif why and links[i] == m.ids:
+            mcols[i % len(mcols)].caption(why)
+        if links[i]:
+            a = alias.get(links[i][0], links[i][0])
+            recs_of.setdefault(a, []).append(i)
+    rec_of = {a: v[0] for a, v in recs_of.items()}
     if not results:
-        st.caption("No photometry loaded; showing food intake only.")
-    elif rec_of:
+        st.caption("No photometry recording loaded; showing food intake only.")
+    elif links:
         rows = []
-        for a, i in rec_of.items():
-            r = results[i]
+        for i, r in enumerate(results):
+            if not links[i]:
+                continue
+            a = alias.get(links[i][0], links[i][0])
             cs = gt.clock_start_of(r["df"], r.get("settings"))
             if cs is None:
                 continue
             tt = pd.to_numeric(r["df"]["time_sec"], errors="coerce")
-            p = fed3.to_seconds(fed.times(a, "pellet", sessions), cs)
-            inside = int(((p >= tt.min()) & (p <= tt.max())).sum())
-            rows.append({"recording": rec_names[i], "animal": a, "pellets (FED)": int(p.size),
-                         "during the recording": inside, "before it started": int((p < tt.min()).sum()),
-                         "after it ended": int((p > tt.max()).sum())})
+            e = fed.events[(fed.events["animal"] == a) & (fed.events["kind"] == "pellet")
+                           & fed.events["session"].isin(sessions)]
+            p = fed3.to_seconds(e["time"], cs)
+            inside = (p >= tt.min()) & (p <= tt.max())
+            r0 = pd.Timestamp(cs) + pd.Timedelta(seconds=float(tt.min()))
+            r1 = pd.Timestamp(cs) + pd.Timedelta(seconds=float(tt.max()))
+            cov = fed.coverage
+            files = []
+            if cov is not None and not cov.empty and "animal" in cov:
+                c_ = cov[(cov["animal"] == a) & cov["session"].isin(sessions)]
+                files = [x.session for x in c_.itertuples()
+                         if pd.notna(x.start) and pd.notna(x.stop) and x.start <= r1 and x.stop >= r0]
+            files += list(e.loc[inside, "session"])
+            used = [_session_label(fed, x) for x in dict.fromkeys(files)]
+            rows.append({"recording": rec_names[i], "FED mouse": " + ".join(links[i]),
+                         "FED files used (session folder)": "; ".join(used) or "no FED file logged during the recording",
+                         "pellets during the recording": int(inside.sum()),
+                         "before it started": int((p < tt.min()).sum()), "after it ended": int((p > tt.max()).sum())})
         if rows:
             cov_tab = pd.DataFrame(rows)
-            outside = int(cov_tab["before it started"].sum() + cov_tab["after it ended"].sum())
-            with st.expander("Pellets during each recording" + (f" ({outside} outside the recordings)"
-                                                                 if outside else ""), expanded=False):
+            multi = any(";" in x for x in cov_tab["FED files used (session folder)"])
+            with st.expander("FED files and pellets for each recording"
+                             + (" (some recordings use more than one FED file)" if multi else ""), expanded=multi):
                 st.dataframe(cov_tab, hide_index=True, width="stretch")
-                st.caption("Pellets taken before the photometry started or after it stopped have no signal to "
-                           "go with them; they still count in the intake graphs.")
+                st.caption("Every FED file of the mouse whose real clock time overlaps the recording is used, from "
+                           "any session folder or day. Pellets taken before the photometry started or after it "
+                           "stopped have no signal to go with them; they still count in the intake graphs.")
+        many = {a: v for a, v in recs_of.items() if len(v) > 1}
+        if many:
+            st.caption("More than one recording for " + ", ".join(f"**{a}** ({len(v)})" for a, v in many.items())
+                       + ": each one shows the pellets inside its own time. Pick which one under the animal below, "
+                         "or join them into one long recording under *Combine or cut recordings*.")
 
     groups = _group_editor(animals, results, rec_of)
 
@@ -471,14 +596,14 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
 
     if view == "All animals":
         _all_animals(fed, sessions, grams_each, bin_min, ref_clock, max_points, height_mult, config, results, rec_of,
-                     roi, prepare_df, groups)
+                     roi, prepare_df, groups, recs_of=recs_of)
         return
     if view == "Aligned to eating" and len(rec_of) >= 2:
         who = st.radio("Show", ["One animal", "All animals, by group"], horizontal=True, key="fed_al_who",
                        help="All animals, by group: every animal's events averaged, then the animals of each group "
                             "(mean ± SEM, each animal counts once), and every event as one row of a heatmap.")
         if who != "One animal":
-            _aligned_groups(results, rec_of, groups, fed, sessions, roi, prepare_df, grams_each,
+            _aligned_groups(results, recs_of, groups, fed, sessions, roi, prepare_df, grams_each,
                             int(height_mult * 640), config)
             return
     if view == "FED health":
@@ -492,7 +617,13 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
     cov = fed.coverage_of(animal, sessions)
 
     if animal in rec_of:
-        res = results[rec_of[animal]]
+        idxs = recs_of.get(animal, [rec_of[animal]])
+        if len(idxs) > 1:
+            pick = st.selectbox("Recording", [rec_names[i] for i in idxs], key=f"fed_rec_{animal}",
+                                help=f"{animal} has {len(idxs)} recordings. Each shows the pellets inside its own "
+                                     "time; join them under Combine or cut recordings to see them as one.")
+            idxs = [i for i in idxs if rec_names[i] == pick] or idxs
+        res = results[idxs[0]]
         df = prepare_df(res["df"])
         cs = gt.clock_start_of(df, res.get("settings"))
         kinds = signal_kinds(df, roi)
@@ -532,6 +663,14 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
         t0 = float(min(ps.min(), *fed3.to_seconds(cov["start"], cs))) if len(ps) else 0.0
         t1 = float(max(ps.max(), *fed3.to_seconds(cov["stop"], cs))) if len(ps) else 3600.0
 
+    evs = []
+    if events is not None and res is not None and cs is not None:
+        try:
+            evs = [e for e in (events(str(res["name"]), cs) or []) if e.get("start_sec") is not None
+                   and float(e["start_sec"]) <= t1 + 1
+                   and float(e["end_sec"] if e.get("end_sec") is not None else e["start_sec"]) >= t0 - 1]
+        except Exception:
+            evs = []
     pellets_s = fed3.to_seconds(pel, cs)
     inside = (pellets_s >= t0) & (pellets_s <= t1)
     n_out = int((~inside).sum())
@@ -570,7 +709,7 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
         bins = fed3.intake_bins(pellets_s, t0, t1, bin_min * 60.0, cov_s)
         fig = stacked_figure(t, y, sig_label, pellets_s, meals, bins, gaps, t0, t1, cs,
                              grams_each, bin_min, int(height_mult * (860 if health else 760)), extra=extra,
-                             time_mode=time_mode, has_recording=t is not None, health=health)
+                             time_mode=time_mode, has_recording=t is not None, health=health, events=evs)
         gt.chart_block(fig, key=key, max_points=max_points, clock_start=cs, config=config,
                        peaks=t is not None, event_counts=counts,
                        time_hover="clock+recording" if t is not None else "clock")
@@ -592,7 +731,7 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
             cov_mask |= (grid >= a) & (grid <= b)
         rate = np.where(cov_mask, rate, np.nan)
         fig = overlay_figure(t, y, sig_label, pellets_s, retrieval, meals, grid, rate, gaps, t0, t1, cs,
-                             rate_win, h, extra=extra, time_mode=time_mode, health=health)
+                             rate_win, h, extra=extra, time_mode=time_mode, health=health, events=evs)
         gt.chart_block(fig, key=key, max_points=max_points, clock_start=cs, config=config,
                        peaks=True, event_counts=counts, time_hover="clock+recording")
         th.explain("How to read this", "Each orange dot is a pellet taken, placed on the signal at that moment. Dotted line: "
@@ -802,7 +941,7 @@ def _cum_on_grid(ps, grid, grams_each, cov_s):
 
 
 def _all_animals(fed, sessions, grams_each, bin_min, ref, max_points, height_mult, config,
-                 results, rec_of, roi, prepare_df, groups=None):
+                 results, rec_of, roi, prepare_df, groups=None, recs_of=None):
     import group_view as gv
     groups = groups or {}
     rank = {a: rec_of.get(a, len(results) + k) for k, a in enumerate(fed.animals)}
@@ -843,7 +982,8 @@ def _all_animals(fed, sessions, grams_each, bin_min, ref, max_points, height_mul
                      "pellets / h logged": round(ps.size / logged, 2) if logged else np.nan,
                      "meals (≥2 pellets, gap ≤60 s)": len(meals),
                      "median meal (pellets)": float(np.median(meals["n_pellets"])) if len(meals) else np.nan,
-                     "photometry": results[rec_of[a]]["name"] if a in rec_of else "—"})
+                     "photometry": ", ".join(str(results[j]["name"]) for j in (recs_of or {}).get(a, [rec_of[a]]))
+                     if a in rec_of else "—"})
     if not rows:
         st.info("No pellets in the selected sessions.")
         return
@@ -1025,7 +1165,8 @@ def _aligned_groups(results, rec_of, groups, fed, sessions, roi, prepare_df, gra
     import group_view as gv
     import longitudinal as lg
     from scipy import stats as sst
-    first = prepare_df(results[next(iter(rec_of.values()))]["df"])
+    recs_of = {a: (v if isinstance(v, (list, tuple)) else [v]) for a, v in rec_of.items()}
+    first = prepare_df(results[next(iter(recs_of.values()))[0]]["df"])
     kinds = [k for k in signal_kinds(first, roi) if k.startswith(("z-score", "dF/F")) and "running" not in k]
     if not kinds:
         st.info("No dF/F or z-score signal in the matched recordings.")
@@ -1058,7 +1199,7 @@ def _aligned_groups(results, rec_of, groups, fed, sessions, roi, prepare_df, gra
     pre = max(pre, -base[0] + 5)
     post = max(post, resp[1] + 5)
     E, curves, rows, dt = [], {}, [], None
-    for an, i in rec_of.items():
+    for an, i in [(a, j) for a, v in recs_of.items() for j in v]:
         r = results[i]
         df = prepare_df(r["df"])
         cs = gt.clock_start_of(df, r.get("settings"))
@@ -1087,23 +1228,28 @@ def _aligned_groups(results, rec_of, groups, fed, sessions, roi, prepare_df, gra
                       "size": sizes.get(round(float(te), 6), np.nan) if meal_mode else 1.0,
                       "delta": float(rr["deltas"][k]), "trace": rr["mat"][k],
                       "when": gt.fmt_clock(cs, float(te), decimals=0)})
-        curves[an] = (g, rr["curve"], rr["tax"])
+        if an in curves:          # a second recording of the same animal: its events join the animal's average
+            g0, c0, t0_, n0 = curves[an]
+            curves[an] = (g0, (np.asarray(c0) * n0 + np.asarray(rr["curve"]) * rr["n"]) / (n0 + rr["n"]), t0_,
+                          n0 + rr["n"])
+        else:
+            curves[an] = (g, rr["curve"], rr["tax"], rr["n"])
         rows.append({"group": g, "animal": an, "recording": r["name"], "events": int(rr["n"]),
                      "before (mean)": rr["pre"], "after (mean)": rr["post"],
                      "change (after − before)": rr["post"] - rr["pre"]})
     if not E:
         st.info("No event has a complete window inside the matched recordings.")
         return
-    glist = [g for g in dict.fromkeys(groups.get(an, "All") for an in rec_of) if any(c[0] == g for c in curves.values())]
+    glist = [g for g in dict.fromkeys(groups.get(an, "All") for an in recs_of) if any(c[0] == g for c in curves.values())]
     tax = next(iter(curves.values()))[2]
     fig = go.Figure()
     fig.add_vrect(x0=base[0], x1=base[1], fillcolor="rgba(100,116,139,0.15)", line_width=0, layer="below")
     fig.add_vrect(x0=resp[0], x1=resp[1], fillcolor="rgba(37,99,235,0.12)", line_width=0, layer="below")
     for gi, g in enumerate(glist):
         col = gv.PALETTE[gi % len(gv.PALETTE)]
-        M = np.vstack([c for gg, c, _ in curves.values() if gg == g])
+        M = np.vstack([c for gg, c, *_ in curves.values() if gg == g])
         if show_each:
-            for an, (gg, c, _) in curves.items():
+            for an, (gg, c, *_) in curves.items():
                 if gg == g:
                     fig.add_trace(go.Scatter(x=tax, y=c, mode="lines", line=dict(color=col, width=1), opacity=0.35,
                                              legendgroup=g, showlegend=False,

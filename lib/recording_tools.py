@@ -351,20 +351,23 @@ def render(results, roi):
         t = pd.to_numeric(part["df"]["time_sec"], errors="coerce")
         st.caption(f"Runs {gt.fmt_hms(float(t.min()), 0)} → {gt.fmt_hms(float(t.max()), 0)}"
                    + (f" ({gt.fmt12(s0, 0)} → {gt.fmt12(s0 + pd.Timedelta(seconds=float(t.max())), 0)})"
-                      if s0 is not None else "") + ". Type recording time (H:MM:SS) or clock time with AM/PM.")
+                      if s0 is not None else "") + ". Type recording time (H:MM:SS) or clock time with AM/PM; add the day for a later day "
+                     "(day 2, 4pm).")
         c = st.columns(3)
         a_txt = c[0].text_input("From", key="rt_cut_a", placeholder="2:00:00 or 3:00 PM")
-        b_txt = c[1].text_input("To", key="rt_cut_b", placeholder="6:00:00 or 7:00 PM")
+        b_txt = c[1].text_input("To", key="rt_cut_b", placeholder="6:00:00 or day 2, 7pm")
         zc = c[2].radio("z-score", ["Recompute within the cut", "Keep the original"], key="rt_cut_z")
 
-        def _p(x):
+        import timeparse as tp
+
+        def _p(x, after=0.0):
             if not x:
                 return None
-            low = x.lower()
-            if s0 is not None and ("am" in low or "pm" in low):
-                return parse_clock_time(x, s0)
+            if s0 is not None and tp.looks_like_clock(x):
+                return parse_clock_time(x, s0, float(t.max()), name=src, after=after)
             return parse_recording_time(x)
-        a, b = _p(a_txt), _p(b_txt)
+        a = _p(a_txt)
+        b = _p(b_txt, after=(a or 0.0) + 0.001)
         nm = st.text_input("Name of the new recording", f"{src}_cut", key="rt_cut_name")
         if st.button("Cut", type="primary", key="rt_cut_go", disabled=a is None or b is None):
             try:

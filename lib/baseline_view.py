@@ -25,14 +25,14 @@ DEFAULTS = {"mode": MODES[0], "sig": "z-score", "drag": "Baseline", "a": "", "b"
             "scale": SCALES[0], "sm_on": False, "sm_w": "0:01:00", "sm_sig": True}
 
 
-def _parse_time(text, clock_start):
+def _parse_time(text, clock_start, duration=None, name=None, after=0.0):
     import group_view as gv
     txt = str(text or "").strip()
     if not txt:
         return None
-    low = txt.lower()
-    if clock_start is not None and ("am" in low or "pm" in low or txt.count("-") >= 2 or "/" in txt):
-        return gv.parse_clock_time(txt, clock_start)
+    import timeparse as tp
+    if clock_start is not None and tp.looks_like_clock(txt):
+        return gv.parse_clock_time(txt, clock_start, duration=duration, name=name, after=after)
     return gv.parse_recording_time(txt)
 
 
@@ -96,9 +96,9 @@ def _save(key):
         store[name] = st.session_state.get(_k(key, name), DEFAULTS[name])
 
 
-def _window_vals(vals, a_name, b_name, clock_start):
-    a = _parse_time(vals.get(a_name, ""), clock_start)
-    b = _parse_time(vals.get(b_name, ""), clock_start)
+def _window_vals(vals, a_name, b_name, clock_start, duration=None):
+    a = _parse_time(vals.get(a_name, ""), clock_start, duration)
+    b = _parse_time(vals.get(b_name, ""), clock_start, duration, after=(a or 0.0) + 0.001)
     if a is None or b is None:
         return None
     a, b = (a, b) if a <= b else (b, a)
@@ -106,8 +106,8 @@ def _window_vals(vals, a_name, b_name, clock_start):
 
 
 def _cfg(key, vals, t_min, t_max, clock_start):
-    base = _window_vals(vals, "a", "b", clock_start)
-    resp = _window_vals(vals, "ra", "rb", clock_start)
+    base = _window_vals(vals, "a", "b", clock_start, t_max)
+    resp = _window_vals(vals, "ra", "rb", clock_start, t_max)
     resp_set = resp is not None
     if base is not None and resp is None:
         ln = base[1] - base[0]
@@ -167,8 +167,8 @@ def controls(key, df, roi, clock_start=None):
             mins = pc[1].number_input("X (min)", 0.1, 24 * 60.0, 30.0, 1.0, key=_k(key, "pmin"))
             target = None
             if preset == PRESETS[1]:
-                when = pc[2].text_input("Time", key=_k(key, "ptime"), placeholder="1:30:00 or 3:05 PM")
-                target = _parse_time(when, clock_start) if when else None
+                when = pc[2].text_input("Time", key=_k(key, "ptime"), placeholder="1:30:00, 3:05 PM or day 2, 3pm")
+                target = _parse_time(when, clock_start, t_max) if when else None
             elif preset in (PRESETS[2], PRESETS[3]):
                 hour = gt.LIGHTS_OFF_H if preset == PRESETS[2] else gt.LIGHTS_ON_H
                 tr = bl.light_transitions(clock_start, t_min, t_max, hour)

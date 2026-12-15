@@ -2,7 +2,7 @@
 
 Change both values together with a new CHANGELOG.csv line whenever a release is published.
 """
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 APP_UPDATED = "2026-12-15"
 
 

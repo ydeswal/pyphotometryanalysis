@@ -587,26 +587,11 @@ def parse_recording_time(text):
     return -v if neg else v
 
 
-def parse_clock_time(text, clock_start):
-    """'8:25:30 PM', '20:25:30', '2026-11-08 8:25 PM' -> seconds since clock_start (or None)."""
-    if clock_start is None:
-        return None
-    s = str(text or "").strip()
-    if not s:
-        return None
-    try:
-        ts = pd.Timestamp(s)
-    except (ValueError, TypeError):
-        return None
-    has_date = any(c in s for c in "-/") or len(s) > 12 and any(ch.isalpha() for ch in s.replace("AM", "")
-                                                                 .replace("PM", "").replace("am", "")
-                                                                 .replace("pm", ""))
-    cs = pd.Timestamp(clock_start)
-    if not has_date:
-        ts = cs.normalize() + (ts - ts.normalize())
-        if (ts - cs).total_seconds() < -3600:
-            ts += pd.Timedelta(days=1)
-    return (ts - cs).total_seconds()
+def parse_clock_time(text, clock_start, duration=None, name=None, after=0.0):
+    """'8:25:30 PM', 'day 2, 4pm', '11/25 4pm' -> seconds since clock_start (or None). Day 1 is the date the
+    recording started; a bare time is the first one inside the recording when its length is known (timeparse)."""
+    import timeparse as tp
+    return tp.seconds(text, clock_start, duration, after, name=name)
 
 
 def resolve_events(ev_df, recordings, clock_starts):
@@ -625,7 +610,7 @@ def resolve_events(ev_df, recordings, clock_starts):
         targets = recordings if target.startswith("All") else [target] if target in out else []
         for r in targets:
             if kind.startswith("Clock"):
-                sec = parse_clock_time(when, clock_starts.get(r))
+                sec = parse_clock_time(when, clock_starts.get(r), name=r)
             else:
                 sec = parse_recording_time(when)
             if sec is None:
@@ -649,7 +634,9 @@ def _events_editor(names, clock_starts):
                    "Mark moments in the recordings, e.g. food going in or an injection.\n\n"
                    "* **Recording time**: `60`, `1:00` or `0:01:00` all mean one minute after that recording "
                    "started.\n* **Clock time**: the time of day, e.g. `8:25:30 PM`; each recording places it on "
-                   "its own timeline.\n* One row can apply to every recording or to one.\n\n"
+                   "its own timeline. For a recording over more than one day add the day: `day 2, 4pm` (also "
+                   "`day2,4pm`, `d2 4pm`). Day 1 is the date the recording started; a time without a day is the "
+                   "first one inside the recording.\n* One row can apply to every recording or to one.\n\n"
                    "Events show as dashed red lines in every group graph, can be used to line recordings up "
                    "(*Line recordings up by → Time since an event*), are graded in *Event response & signal "
                    "check*, and the AI can answer questions about them.")
@@ -672,7 +659,9 @@ def _events_editor(names, clock_starts):
                                 "recording": st.column_config.SelectboxColumn(
                                     "Recording", options=["All recordings"] + list(names), required=True,
                                     default="All recordings"),
-                                "time": st.column_config.TextColumn("Time", help="60, 1:00, 0:01:00 or 8:25:30 PM"),
+                                "time": st.column_config.TextColumn("Time", help="Recording time: 60, 1:00, 0:01:00 or "
+                                                                 "30:00:00. Clock time: 4pm, 8:25:30 PM, or "
+                                                                 "day 2, 4pm for a later day."),
                                 "time is": st.column_config.SelectboxColumn("Time is", options=EVENT_TIME_KINDS,
                                                                             default=EVENT_TIME_KINDS[0]),
                             })
@@ -691,10 +680,20 @@ def _events_editor(names, clock_starts):
         for b in bad:
             st.markdown(f'<div class="pp-note warn">Event {b}</div>', unsafe_allow_html=True)
         if any(ev.values()):
+            import timeparse as tp
+
+            def _when(r, s_):
+                cs_ = clock_starts.get(r)
+                if cs_ is None:
+                    return ""
+                ts_ = pd.Timestamp(cs_) + pd.Timedelta(seconds=s_)
+                anc = tp.anchor_for(cs_)
+                multi = tp.SPANS.get(r) and tp.day_of(pd.Timestamp(cs_) + pd.Timedelta(
+                    seconds=float(tp.SPANS[r][1] or 0)), anc) > 1
+                return (f" ({tp.day_label(ts_, anc)}, " if multi else " (") + \
+                    gt.fmt12(ts_, 0, date=False) + ")"
             th.explain("Where each event landed", "\n".join(
-                f"* **{r}**: " + ", ".join(f"{l} at {gt.fmt_hms(s_, 1)}" + (
-                    f" ({gt.fmt12(pd.Timestamp(clock_starts[r]) + pd.Timedelta(seconds=s_), 0, date=False)})"
-                    if clock_starts.get(r) is not None else "") for s_, l in v)
+                f"* **{r}**: " + ", ".join(f"{l} at {gt.fmt_hms(s_, 1)}" + _when(r, s_) for s_, l in v)
                 for r, v in ev.items() if v))
     ss["grp_events"] = ev
     return ev
@@ -782,7 +781,13 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
     _mzm = {_alnum(k): v for k, v in (ss.get("maze_mice") or {}).items()}
     for i, r in enumerate(results):
         sid = (r.get("settings") or {}).get("subject_ID", "")
-        guess = fed3.guess_animal(r["name"], animals, sid) if animals else None
+        guess = (ss.get("_fed_mouse_of") or {}).get(str(r["name"])) if animals else None
+        if animals and guess not in animals:
+            _cs = gt.clock_start_of(r["df"], r.get("settings"))
+            _t = pd.to_numeric(r["df"]["time_sec"], errors="coerce")
+            _m = fed3.match_recording(r["name"], fed, _cs, _cs + pd.Timedelta(seconds=float(_t.max())), sid) \
+                if _cs is not None and len(_t) else fed3.match_recording(r["name"], fed, subject_id=sid)
+            guess = _m.ids[0] if _m.ids else None
         short = str(r["name"]).split("_")[0].split("-")[0] or str(r["name"])
         row = {"include": True, "recording": str(r["name"]),
                "animal": guess or _mzm.get(_alnum(r["name"])) or fed3.animal_from_name(r["name"]) or short,
@@ -831,7 +836,7 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
             st.caption("Paired (same animal in more than one group): " + ", ".join(f"`{a}`" for a in paired.index)
                        + ". If these are different mice, rename them.")
         if animals:
-            unmatched = sorted(a for a in set(inc["animal"]) if fed3.resolve_animal(a, animals) is None)
+            unmatched = sorted(a for a in set(inc["animal"]) if fed.resolve(a) is None)
             if unmatched:
                 st.caption("Not linked to FED3 data (name is not a FED3 ID): " +
                            ", ".join(f"`{a}`" for a in unmatched))
@@ -1710,8 +1715,8 @@ def _parse_axis(text, alignment, ref):
     if not text:
         return None
     if alignment.startswith("Clock") and ref is not None:
-        low = str(text).lower()
-        if "am" in low or "pm" in low or any(ch in low for ch in "-/"):
+        import timeparse as tp
+        if tp.looks_like_clock(text):
             return parse_clock_time(text, ref)
         return parse_recording_time(text)
     if alignment.startswith("Time of day"):

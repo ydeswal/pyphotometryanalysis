@@ -69,7 +69,7 @@ def make_member(name, animal, group, t, y, clock_start, fed=None, sessions=None,
         y = np.asarray(y, float)
         o = np.argsort(t, kind="stable")
         m["t"], m["y"] = t[o], y[o]
-    fed_id = fed3.resolve_animal(animal, fed.animals) if fed is not None and animal else None
+    fed_id = fed.resolve(animal) if fed is not None and animal else None
     if fed_id is not None and m["cs"] is not None:
         m["fed_id"] = fed_id
         m["pellets"] = np.sort(fed3.to_seconds(fed.times(fed_id, "pellet", sessions), m["cs"]))

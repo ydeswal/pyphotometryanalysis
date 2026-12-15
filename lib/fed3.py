@@ -116,6 +116,14 @@ class FedData:
     alerts: pd.DataFrame = field(default_factory=pd.DataFrame)
     warnings: list = field(default_factory=list)
     notes: list = field(default_factory=list)
+    alias: dict = field(default_factory=dict)
+
+    def resolve(self, name):
+        """The FED ID a typed animal name refers to, following IDs merged into one mouse (merge_ids)."""
+        if name is None:
+            return None
+        low = str(name).strip().lower()
+        return resolve_animal(self.alias.get(low, low), self.animals)
 
     @property
     def animals(self):
@@ -650,6 +658,178 @@ def health_summary(fed, sessions=None, animals=None):
             "rows timed by PC receive": fb,
         })
     return pd.DataFrame(rows)
+
+
+_PPD_STAMP_RE = re.compile(r"[-_ ]\d{4}-\d{2}-\d{2}-\d{6}$")
+_NOT_A_MOUSE_RE = re.compile(r"^(?:(?:day|gp|grp|group|cohort|session|sess|trial|run|exp|batch|ch|roi)\d*|v\d+|"
+                             r"\d+(?:hrs?|hours?|mins?|h)[a-z]*)$")
+
+
+def _tokens(text):
+    """'Gp4_D10_midlac_pup intro-2026-12-05-100600' -> ['gp4', 'd10', 'midlac', 'pup', 'intro']."""
+    s = _PPD_STAMP_RE.sub("", str(text or "").strip()).lower()
+    return [t for t in re.split(r"[^a-z0-9]+", s) if t]
+
+
+def _mouse_tokens(fed_id):
+    """The parts of a FED ID that name the mouse: those with a digit ('p1', '8424g', 'd10', 'm8')."""
+    tk = _tokens(fed_id)
+    return {t for t in tk if any(c.isdigit() for c in t)} or set(tk)
+
+
+def _numbers(tokens, skip_labels=False):
+    out, prev = set(), ""
+    for t in tokens:
+        if skip_labels and (_NOT_A_MOUSE_RE.match(t) or (t.isdigit() and prev in ("group", "gp", "grp", "cohort",
+                                                                                     "day", "session", "batch"))):
+            prev = t
+            continue
+        out |= {int(n) for n in re.findall(r"\d+", t)}
+        prev = t
+    return out
+
+
+def _full_match(fed_id, tokens):
+    """The whole ID appears in the name, ignoring case and separators ('k_m8' ~ 'k_M8' ~ 'kM8' ~ 'K-M8')."""
+    want = "".join(_tokens(fed_id))
+    if not want:
+        return False
+    for i in range(len(tokens)):
+        acc = ""
+        for j in range(i, len(tokens)):
+            acc += tokens[j]
+            if acc == want:
+                return True
+            if len(acc) >= len(want) or not want.startswith(acc):
+                break
+    return False
+
+
+def logged_span(fed, fed_id):
+    """[(start, stop)] of the times this FED ID was logging (coverage rows, else its first and last event)."""
+    out = []
+    c = fed.coverage
+    if c is not None and not c.empty and "animal" in c:
+        for r in c[c["animal"] == fed_id].itertuples():
+            if pd.notna(r.start) and pd.notna(r.stop):
+                out.append((pd.Timestamp(r.start), pd.Timestamp(r.stop)))
+    if not out and not fed.events.empty:
+        t = fed.events.loc[fed.events["animal"] == fed_id, "time"]
+        if len(t):
+            out.append((pd.Timestamp(t.min()), pd.Timestamp(t.max())))
+    return out
+
+
+def overlaps(fed, fed_id, start, end):
+    """True when this FED ID logged at any moment between start and end (always True without times)."""
+    if start is None or end is None:
+        return True
+    a, b = pd.Timestamp(start), pd.Timestamp(end)
+    return any(s <= b and e >= a for s, e in logged_span(fed, fed_id))
+
+
+@dataclass
+class Match:
+    """ids: the FED IDs that hold this recording's mouse. how: why. ambiguous: IDs that fit equally well."""
+    ids: list
+    how: str = ""
+    ambiguous: list = field(default_factory=list)
+
+
+def match_recording(name, fed, start=None, end=None, subject_id=""):
+    """Which FED IDs belong to the mouse of a photometry recording.
+
+    1. Name: the FED ID is in the recording's name (case, _ - and spaces ignored), or one of its mouse parts is
+       ('p1' or '8424g' for 'p1_8424g'). Other IDs of the same mouse logging at the same time join it
+       ('d10_b' next to 'd10').
+    2. Number, only if no name fits and the recording has clock times: the mouse number (10 -> D10), counting
+       only FED mice that were logging during the recording.
+    3. Never guess: when two different mice fit equally, nothing is linked and `ambiguous` lists them."""
+    animals = list(getattr(fed, "animals", []) or []) if fed is not None else []
+    if not animals:
+        return Match([])
+    tokens = _tokens(name) + _tokens(subject_id)
+    tset = set(tokens)
+    live = [a for a in animals if overlaps(fed, a, start, end)]
+    full = [a for a in animals if _full_match(a, tokens)]
+    part = [a for a in live if a not in full and _mouse_tokens(a) & tset]
+
+    def one_mouse(ids):
+        common = set.intersection(*[_mouse_tokens(a) for a in ids]) if ids else set()
+        return len(ids) == 1 or bool(common)
+
+    if full:
+        if not one_mouse(full):
+            return Match([], "", sorted(full, key=_natural))
+        keys = set.union(*[_mouse_tokens(a) for a in full])
+        extra = [a for a in part if _mouse_tokens(a) & keys]
+        return Match(sorted(full, key=_natural) + sorted(extra, key=_natural), "name")
+    if part:
+        if one_mouse(part):
+            return Match(sorted(part, key=_natural), "part of the name")
+        return Match([], "", sorted(part, key=_natural))
+    nums = _numbers(tokens, skip_labels=True)
+    if not nums or start is None or end is None:
+        return Match([])
+    hits = [a for a in live if _numbers(_tokens(a)) & nums]
+    if hits and one_mouse(hits):
+        return Match(sorted(hits, key=_natural), "number")
+    return Match([], "", sorted(hits, key=_natural))
+
+
+def times_of(fed, ids, kind="pellet", sessions=None):
+    """Event times of several FED IDs (one mouse), each moment once."""
+    ids = [i for i in (ids or []) if i is not None]
+    if fed is None or fed.events.empty or not ids:
+        return pd.Series([], dtype="datetime64[ns]")
+    e = fed.events
+    m = e["animal"].isin(ids) & (e["kind"] == kind)
+    if sessions is not None:
+        m &= e["session"].isin(list(sessions))
+    return e.loc[m, "time"].drop_duplicates().sort_values().reset_index(drop=True)
+
+
+def pellets_in(fed, ids, start, end, sessions=None):
+    t = times_of(fed, ids, "pellet", sessions)
+    return t[(t >= pd.Timestamp(start)) & (t <= pd.Timestamp(end))].reset_index(drop=True)
+
+
+def merge_ids(fed, alias):
+    """A copy where each FED ID in `alias` is renamed to the ID it belongs with ({'d10_b': 'd10'}), so every view
+    treats them as one mouse. The same event in two files (same mouse, kind and time) is kept once."""
+    alias = {k: v for k, v in (alias or {}).items() if k != v}
+    if fed is None or not alias:
+        return fed
+
+    def ren(df):
+        if df is None or df.empty or "animal" not in df:
+            return df
+        df = df.copy()
+        df["animal"] = df["animal"].map(lambda a: alias.get(a, a))
+        return df
+    ev = ren(fed.events)
+    if ev is not None and not ev.empty:
+        keys = [c for c in ("animal", "kind", "event", "time") if c in ev]
+        ev = ev.drop_duplicates(subset=keys).sort_values("time").reset_index(drop=True)
+    cov = ren(fed.coverage)
+    if cov is not None and not cov.empty:
+        cov = cov.sort_values(["animal", "start"]).reset_index(drop=True)
+        last = {}
+        for i, r in cov.iterrows():
+            p = last.get(r["animal"])
+            if p is not None and pd.notna(r["start"]) and r["start"] < p:
+                cov.at[i, "start"] = p
+            if pd.notna(r["stop"]):
+                last[r["animal"]] = max(p, r["stop"]) if p is not None else r["stop"]
+        cov = cov[~(cov["stop"] <= cov["start"])].reset_index(drop=True)
+    hl = ren(fed.health)
+    if hl is not None and not hl.empty:
+        hl = hl.drop_duplicates(subset=[c for c in ("animal", "event", "time") if c in hl]).reset_index(drop=True)
+    al = ren(fed.alerts)
+    names = ", ".join(f"{k} → {v}" for k, v in sorted(alias.items()))
+    return FedData(events=ev, coverage=cov, sessions=fed.sessions, health=hl, alerts=al,
+                   warnings=list(fed.warnings), notes=list(fed.notes) + [f"Read as one mouse: {names}."],
+                   alias={**getattr(fed, "alias", {}), **alias})
 
 
 def to_seconds(times, clock_start):

@@ -11,7 +11,8 @@ if str(LIB) in sys.path:
 sys.path.insert(0, str(LIB))
 _PP_MODULES = ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
                "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view",
-               "graph_help", "recording_tools", "ask_claude", "ana", "session_io", "crop", "updater", "fluctuation", "fluct_view")
+               "graph_help", "recording_tools", "ask_claude", "ana", "session_io", "crop", "updater", "fluctuation", "fluct_view",
+               "timeparse")
 for _n in _PP_MODULES:
     _m = sys.modules.get(_n)
     _f = getattr(_m, "__file__", None) if _m is not None else None
@@ -66,6 +67,7 @@ def _lickometer_status():
     return True, None
 import theme as th
 import graph_tools as gt
+import timeparse as tp
 import fed3
 import fed_view
 import ask_claude
@@ -85,7 +87,7 @@ def _reload_changed_modules():
     """Keep this app's own modules in step with the files on disk."""
     import importlib
     import os
-    order = ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
+    order = ("timeparse", "photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
              "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view", "graph_help",
              "recording_tools", "ask_claude", "session_io", "crop", "updater", "fluctuation", "fluct_view",
              "linear_maze", "maze_view", "maze_analysis", "version")
@@ -1438,19 +1440,86 @@ def make_zscore_range_analysis_figure(
     return finish_fig(fig, height=height, df=df), stats_df
 
 
-def resolve_event_clock(ev, clock_start):
-    """An event entered as clock time -> the same event in this recording's seconds (or None)."""
+def resolve_event_clock(ev, clock_start, recording_name=None):
+    """An event entered as clock time ('8:25 PM', 'day 2, 4pm') -> the same event in this recording's seconds
+    (or None). The text is read on the recording as loaded, so day numbers do not move when it is cropped."""
     if not ev.get("clock_start_text"):
         return ev
-    st_ = group_view.parse_clock_time(ev["clock_start_text"], clock_start)
+    st_ = tp.seconds(ev["clock_start_text"], clock_start, name=recording_name)
     if st_ is None:
         return None
     out = dict(ev, start_sec=float(st_), start_hhmmss=seconds_to_hms(max(st_, 0)))
     if ev.get("clock_end_text"):
-        en = group_view.parse_clock_time(ev["clock_end_text"], clock_start)
+        en = tp.seconds(ev["clock_end_text"], clock_start, after=st_ + 0.001, name=recording_name)
         out["end_sec"] = float(en) if en is not None and en > st_ else None
         out["end_hhmmss"] = seconds_to_hms(en) if out["end_sec"] is not None else None
     return out
+
+
+def _short_rec(name):
+    """Recording name without the pyPhotometry date-time stamp at the end."""
+    return re.sub(r"[-_ ]?\d{4}-\d{2}-\d{2}[-_ ]?\d{6}$", "", str(name)) or str(name)
+
+
+def show_reads_as(where, text, targets, clock=True, after_text=None, max_lines=4):
+    """Under a time box: which day and time the app understood, for each targeted recording."""
+    text = str(text or "").strip()
+    if not text:
+        return
+    recs = [r for r in st.session_state.get("results", [])
+            if not targets or "All recordings" in targets or str(r["name"]) in targets]
+    if not recs:
+        return
+    groups, worst = {}, "ok"
+    for r in recs:
+        nm = str(r["name"])
+        cs, dur = tp.SPANS.get(nm, (gt.clock_start_of(r["df"], r.get("settings")), None))
+        if clock:
+            after = 0.0
+            if after_text:
+                a = tp.resolve_for(nm, after_text, cs, dur)
+                after = (a.sec + 0.001) if a.sec is not None else 0.0
+            w = tp.resolve_for(nm, text, cs, dur, after=after)
+            if w.sec is None:
+                where.markdown(f'<div class="pp-note warn">Not understood: {w.error or text}. Try <b>4pm</b> or '
+                               f'<b>day 2, 4pm</b>.</div>', unsafe_allow_html=True)
+                return
+            sec, note, outside = w.sec, w.note, w.outside
+        else:
+            v, err = parse_hms_to_seconds(text, 0.0)
+            if err or cs is None:
+                return
+            sec, note, outside = v, "", dur is not None and v > dur + 1
+        if note.lower().startswith(("this is before the recording", "this is after the recording")):
+            note = ""
+        desc = tp.describe(sec, cs, anchor=cs, duration=dur)
+        groups.setdefault((desc, note, bool(outside)), []).append((nm, cs))
+        if outside or note:
+            worst = "warn"
+
+    def _who(members):
+        if len(members) == 1:
+            return _short_rec(members[0][0])
+        days = {pd.Timestamp(c).normalize() for _, c in members if c is not None}
+        if len(days) == 1:
+            d = next(iter(days))
+            return f"{len(members)} recordings that started {d:%a %b} {d.day}"
+        return f"{len(members)} recordings"
+
+    items = list(groups.items())
+    out = []
+    for (desc, note, outside), members in items[:max_lines]:
+        desc = re.sub(r"^(Day \d+)", r"<b>\1</b>", desc)
+        line = desc if len(items) == 1 and len(recs) == 1 else f"{_who(members)}: {desc}"
+        if len(items) == 1 and not outside and not note:
+            line = "✓ " + line
+        if note:
+            line += f"<br><span style='opacity:.8'>{note[0].upper() + note[1:]}</span>"
+        out.append(line)
+    if len(items) > max_lines:
+        out.append(f"… and {len(items) - max_lines} more")
+    body = "".join(f"<div style='margin-top:{4 if k else 0}px'>{ln}</div>" for k, ln in enumerate(out))
+    where.markdown(f'<div class="pp-note {worst}" style="font-size:0.86rem">{body}</div>', unsafe_allow_html=True)
 
 
 def filter_events_for_context(events, recording_name, graph_kind, clock_start=None):
@@ -1462,7 +1531,7 @@ def filter_events_for_context(events, recording_name, graph_kind, clock_start=No
         recording_ok = (not target_recordings or "All recordings" in target_recordings or recording_name in target_recordings)
         graph_ok = (not target_graphs or "All graphs" in target_graphs or graph_kind in target_graphs)
         if recording_ok and graph_ok:
-            ev = resolve_event_clock(ev, clock_start)
+            ev = resolve_event_clock(ev, clock_start, recording_name)
             if ev is not None:
                 filtered.append(ev)
     return filtered
@@ -1902,7 +1971,24 @@ GRAPH_TARGET_OPTIONS = [
     "Main dFF",
     "Z-score sliding mean",
     "Z-score range analysis",
+    "Feeding (FED3)",
 ]
+
+
+def _register_spans(recs):
+    """Remember each loaded recording's clock start and length (before any crop) for typed clock times."""
+    tp.SPANS.clear()
+    tp.ANCHORS.clear()
+    for _r in recs or []:
+        try:
+            _cs = gt.clock_start_of(_r["df"], _r.get("settings"))
+            _t = pd.to_numeric(_r["df"]["time_sec"], errors="coerce")
+            tp.SPANS[str(_r["name"])] = (_cs, float(_t.max()) if len(_t) else 0.0)
+        except Exception:
+            continue
+
+
+_register_spans(st.session_state.get("results", []))
 
 recording_target_options = ["All recordings"] + [
     str(r.get("name", f"Recording {i+1}"))
@@ -2522,23 +2608,31 @@ with st.sidebar:
                 name = st.text_input("Event name", value=f"Event {i + 1}", key=f"ev_name_{i}")
                 ev_clock = st.radio("Time given as", ["Recording time", "Clock time"], horizontal=True,
                                     key=f"ev_timekind_{i}",
-                                    help="Recording time: HH:MM:SS since the recording started. Clock time: the "
-                                         "time of day, e.g. 8:25:30 PM; each recording places it on its own "
-                                         "timeline.")
+                                    help="Recording time: HH:MM:SS since the recording started (it can be over "
+                                         "24 h, e.g. 30:00:00). Clock time: the time of day, e.g. 4pm or 8:25:30 PM; "
+                                         "add the day for a recording that runs over more than one day: "
+                                         "day 2, 4pm (also day2,4pm, d2 4pm or 4pm day 2). Day 1 is the date the "
+                                         "recording started. Each recording places it on its own timeline.")
                 clock_start_text = clock_end_text = None
+                start_hms = ""
                 if ev_clock == "Clock time":
-                    clock_start_text = st.text_input("Clock time (e.g. 8:25:30 PM)", value="", key=f"ev_clock_{i}")
+                    clock_start_text = st.text_input("Clock time (e.g. 4pm, or day 2, 4pm)", value="",
+                                                     key=f"ev_clock_{i}", placeholder="day 2, 4pm")
                     start, start_time_err = 0.0, None
                 else:
                     start_hms = st.text_input("Start time (HH:MM:SS)", value="00:00:00", key=f"ev_start_hms_{i}")
                     start, start_time_err = parse_hms_to_seconds(start_hms, 0.0, f"event {i + 1} start time")
+                _reads_start = st.container()
                 if start_time_err:
                     st.error(start_time_err)
                 has_duration = st.checkbox("This event lasts for a duration", value=False, key=f"ev_duration_{i}")
                 end = None
                 end_hms = ""
+                _reads_end = None
                 if has_duration and ev_clock == "Clock time":
-                    clock_end_text = st.text_input("End clock time", value="", key=f"ev_clock_end_{i}")
+                    clock_end_text = st.text_input("End clock time", value="", key=f"ev_clock_end_{i}",
+                                                   placeholder="day 2, 6pm")
+                    _reads_end = st.container()
                 elif has_duration:
                     end_hms = st.text_input("End time (HH:MM:SS)", value=seconds_to_hms(start + 60.0), key=f"ev_end_hms_{i}")
                     end, end_time_err = parse_hms_to_seconds(end_hms, start + 60.0, f"event {i + 1} end time")
@@ -2568,6 +2662,12 @@ with st.sidebar:
                     key=f"ev_target_graphs_{i}",
                     help="Use this if you only want the event line on selected graph tabs.",
                 )
+                if ev_clock == "Clock time":
+                    show_reads_as(_reads_start, clock_start_text, target_recordings)
+                    if clock_end_text:
+                        show_reads_as(_reads_end, clock_end_text, target_recordings, after_text=clock_start_text)
+                elif not start_time_err and start_hms.strip() not in ("", "00:00:00", "0"):
+                    show_reads_as(_reads_start, start_hms, target_recordings, clock=False)
 
             with st.container():
                 st.markdown(f"**Event / epoch {i + 1}: color and shading**")
@@ -2829,6 +2929,7 @@ if st.session_state.get("_proc_note") and st.session_state.get("results"):
 results = st.session_state.get("results", [])
 if results:
     roi_name = detect_roi(results[0]["df"], roi_name)
+_register_spans(results)
 
 crop_offset_applied = 0.0
 CROP_NOTE = ""
@@ -2838,6 +2939,11 @@ if results and CROP.get("on"):
         _n_before = len(results)
         _fed_lo, _fed_hi = crop.clock_span(results, _wins)
         results = crop.apply(results, _wins, roi_name, CROP["rezero"], CROP["recompute"])
+        for _r in results:
+            _sp = tp.SPANS.get(str(_r["name"]))
+            _cs = gt.clock_start_of(_r["df"], _r.get("settings"))
+            if _sp and _sp[0] is not None and _cs is not None:
+                tp.ANCHORS[tp._ms(_cs)] = pd.Timestamp(_sp[0])
         FED_DATA = crop.filter_fed(FED_DATA, _fed_lo, _fed_hi)
         _starts = {round(w[0], 3) for w in _wins.values()}
         if CROP["rezero"] and len(_starts) == 1:
@@ -2850,6 +2956,15 @@ if results and CROP.get("on"):
                      "recordings.")
         elif len(results) < _n_before:
             st.warning(f"{_n_before - len(results)} recording(s) had no data inside the crop window.")
+
+FED_RAW = FED_DATA
+FED_LINKS, FED_ALIAS = {}, {}
+if FED_DATA is not None and not FED_DATA.events.empty and results:
+    # which FED IDs belong to each recording's mouse; a mouse logged under two IDs is read as one
+    FED_LINKS, _fed_auto, FED_ALIAS = fed_view.links_for(results, FED_DATA)
+    FED_DATA = fed3.merge_ids(FED_DATA, FED_ALIAS)
+st.session_state["_fed_mouse_of"] = {str(results[i]["name"]): FED_ALIAS.get(v[0], v[0])
+                                     for i, v in FED_LINKS.items() if v}
 
 
 def _clock_offset_sec(lick_start, rec_settings):
@@ -2951,7 +3066,7 @@ def standalone_lick_section(file_obj, cfg):
 def _ask_claude_panel(results, display_mode="(no recordings)"):
     """The Ask Claude panel, given what is loaded and what is on screen."""
     ss = st.session_state
-    fed_map = {i: ss.get(f"fed_map_{i}") for i in range(len(results))}
+    fed_map = {i: (FED_ALIAS.get(v[0], v[0]) if v else "(none)") for i, v in FED_LINKS.items()}
     view = {"display mode": display_mode}
     if display_mode == "Feeding (FED3)" or not results:
         view.update({"FED view": ss.get("fed_view"), "FED animal": ss.get("fed_animal"),
@@ -2970,9 +3085,7 @@ def _ask_claude_panel(results, display_mode="(no recordings)"):
     if display_mode == "Feeding (FED3)" and an:
         focus.append(f"FED {an}")
         for i, r in enumerate(results):
-            if str(fed_map.get(i) or "").lower() == str(an).lower() or (
-                    fed_map.get(i) in (None, "(none)") and FED_DATA is not None
-                    and str(fed3.guess_animal(r["name"], FED_DATA.animals) or "").lower() == str(an).lower()):
+            if str(fed_map.get(i) or "").lower() == str(an).lower():
                 focus.append(str(r["name"]))
     elif results and display_mode == "One recording at a time" and len(results) == 1:
         focus.append(str(results[0]["name"]))
@@ -2989,7 +3102,7 @@ def _ask_claude_panel(results, display_mode="(no recordings)"):
             tr = ev.get("target_recordings") or ["All recordings"]
             if "All recordings" not in tr and str(r["name"]) not in tr:
                 continue
-            ev2 = resolve_event_clock(ev, cs_)
+            ev2 = resolve_event_clock(ev, cs_, str(r["name"]))
             if ev2 is not None and (str(r["name"]), ev2["start_sec"]) not in {
                     (str(r["name"]), a) for a, _ in events[str(r["name"])]}:
                 events[str(r["name"])].append((float(ev2["start_sec"]), str(ev2.get("name"))))
@@ -3092,7 +3205,9 @@ else:
 
     if display_mode == "Feeding (FED3)":
         fed_view.render(results, FED_DATA, roi_name, _prepare_view, max_points=MAX_POINTS,
-                        height_mult=height_mult, config=PLOTLY_CONFIG)
+                        height_mult=height_mult, config=PLOTLY_CONFIG, fed_raw=FED_RAW,
+                        events=lambda _n, _cs: filter_events_for_context(event_annotations, _n, "Feeding (FED3)",
+                                                                         _cs))
 
     if display_mode == "Combine or cut recordings":
         recording_tools.render(results, roi_name)
