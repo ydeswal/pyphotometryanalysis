@@ -68,6 +68,7 @@ def _lickometer_status():
 import theme as th
 import graph_tools as gt
 import timeparse as tp
+import events as evx
 import fed3
 import fed_view
 import ask_claude
@@ -1534,7 +1535,7 @@ def filter_events_for_context(events, recording_name, graph_kind, clock_start=No
             ev = resolve_event_clock(ev, clock_start, recording_name)
             if ev is not None:
                 filtered.append(ev)
-    return filtered
+    return filtered + evx.for_recording(recording_name, clock_start)
 
 
 def render_zscore_display_controls(base_key, duration_sec=None, clock_start=None):
@@ -1961,8 +1962,6 @@ if "results" not in st.session_state:
     st.session_state["results"] = []
 if "num_exclusions" not in st.session_state:
     st.session_state["num_exclusions"] = 0
-if "num_events" not in st.session_state:
-    st.session_state["num_events"] = 0
 
 GRAPH_TARGET_OPTIONS = [
     "All graphs",
@@ -2591,106 +2590,7 @@ with st.sidebar:
                 else:
                     st.warning("End time must be after start time for this hidden region.")
 
-    with st.expander("Event lines / shaded epochs", expanded=False):
-        if st.button("Clear event annotations", width="stretch"):
-            st.session_state["num_events"] = 0
-        num_events = st.number_input(
-            "Number of events/epochs",
-            min_value=0,
-            max_value=50,
-            step=1,
-            key="num_events",
-        )
-        event_annotations = []
-        for i in range(int(num_events)):
-            with st.container():
-                st.markdown(f"**Event / epoch {i + 1}: name and timing**")
-                name = st.text_input("Event name", value=f"Event {i + 1}", key=f"ev_name_{i}")
-                ev_clock = st.radio("Time given as", ["Recording time", "Clock time"], horizontal=True,
-                                    key=f"ev_timekind_{i}",
-                                    help="Recording time: HH:MM:SS since the recording started (it can be over "
-                                         "24 h, e.g. 30:00:00). Clock time: the time of day, e.g. 4pm or 8:25:30 PM; "
-                                         "add the day for a recording that runs over more than one day: "
-                                         "day 2, 4pm (also day2,4pm, d2 4pm or 4pm day 2). Day 1 is the date the "
-                                         "recording started. Each recording places it on its own timeline.")
-                clock_start_text = clock_end_text = None
-                start_hms = ""
-                if ev_clock == "Clock time":
-                    clock_start_text = st.text_input("Clock time (e.g. 4pm, or day 2, 4pm)", value="",
-                                                     key=f"ev_clock_{i}", placeholder="day 2, 4pm")
-                    start, start_time_err = 0.0, None
-                else:
-                    start_hms = st.text_input("Start time (HH:MM:SS)", value="00:00:00", key=f"ev_start_hms_{i}")
-                    start, start_time_err = parse_hms_to_seconds(start_hms, 0.0, f"event {i + 1} start time")
-                _reads_start = st.container()
-                if start_time_err:
-                    st.error(start_time_err)
-                has_duration = st.checkbox("This event lasts for a duration", value=False, key=f"ev_duration_{i}")
-                end = None
-                end_hms = ""
-                _reads_end = None
-                if has_duration and ev_clock == "Clock time":
-                    clock_end_text = st.text_input("End clock time", value="", key=f"ev_clock_end_{i}",
-                                                   placeholder="day 2, 6pm")
-                    _reads_end = st.container()
-                elif has_duration:
-                    end_hms = st.text_input("End time (HH:MM:SS)", value=seconds_to_hms(start + 60.0), key=f"ev_end_hms_{i}")
-                    end, end_time_err = parse_hms_to_seconds(end_hms, start + 60.0, f"event {i + 1} end time")
-                    if end_time_err:
-                        st.error(end_time_err)
-                    if end <= start:
-                        st.warning("Event end time must be after start time to shade a duration.")
-                        end = None
-
-            with st.container():
-                st.markdown(f"**Event / epoch {i + 1}: apply to**")
-                _tk = f"ev_target_recordings_{i}"
-                if _tk in st.session_state and not set(st.session_state[_tk] or []) <= set(recording_target_options):
-                    st.session_state[_tk] = [v for v in st.session_state[_tk] if v in recording_target_options] \
-                        or ["All recordings"]
-                target_recordings = st.multiselect(
-                    "Apply to recording(s)",
-                    options=recording_target_options,
-                    default=["All recordings"],
-                    key=f"ev_target_recordings_{i}",
-                    help="Use this if you uploaded multiple recordings and only want the event on one of them.",
-                )
-                target_graphs = st.multiselect(
-                    "Apply to graph tab(s)",
-                    options=GRAPH_TARGET_OPTIONS,
-                    default=["All graphs"],
-                    key=f"ev_target_graphs_{i}",
-                    help="Use this if you only want the event line on selected graph tabs.",
-                )
-                if ev_clock == "Clock time":
-                    show_reads_as(_reads_start, clock_start_text, target_recordings)
-                    if clock_end_text:
-                        show_reads_as(_reads_end, clock_end_text, target_recordings, after_text=clock_start_text)
-                elif not start_time_err and start_hms.strip() not in ("", "00:00:00", "0"):
-                    show_reads_as(_reads_start, start_hms, target_recordings, clock=False)
-
-            with st.container():
-                st.markdown(f"**Event / epoch {i + 1}: color and shading**")
-                color = st.color_picker("Dotted line / shade color", value="#ff4b4b", key=f"ev_color_{i}")
-                alpha = st.slider("Dotted line transparency", 0.05, 1.0, 0.65, 0.05, key=f"ev_alpha_{i}")
-                shade_alpha = st.slider("Duration shade transparency", 0.02, 0.80, 0.18, 0.02, key=f"ev_shade_alpha_{i}")
-
-            if ev_clock == "Clock time" and not (clock_start_text or "").strip():
-                continue
-            event_annotations.append({
-                "clock_start_text": clock_start_text,
-                "clock_end_text": clock_end_text,
-                "name": name,
-                "start_sec": float(start),
-                "end_sec": float(end) if end is not None else None,
-                "start_hhmmss": seconds_to_hms(start),
-                "end_hhmmss": seconds_to_hms(end) if end is not None else None,
-                "color": color,
-                "alpha": float(alpha),
-                "shade_alpha": float(shade_alpha),
-                "target_recordings": target_recordings,
-                "target_graphs": target_graphs,
-            })
+    event_annotations = []  # events from event files only; typed events live in lib/events.py
 
     if file_events:
         with st.expander("Events from event files", expanded=False):
@@ -2730,8 +2630,6 @@ if "results" not in st.session_state:
     st.session_state["results"] = []
 if "num_exclusions" not in st.session_state:
     st.session_state["num_exclusions"] = 0
-if "num_events" not in st.session_state:
-    st.session_state["num_events"] = 0
 if "num_z_ranges" not in st.session_state:
     st.session_state["num_z_ranges"] = 0
 
@@ -3095,17 +2993,11 @@ def _ask_claude_panel(results, display_mode="(no recordings)"):
                      "signal": ss.get("grp_kind"), "normalisation": ss.get("grp_norm"),
                      "group statistic": ss.get("grp_stat"), "meal definition": ss.get("grp_meal")})
         view["focus_default"] = [str(r["name"]) for r in results]
-    events = {str(r["name"]): list((ss.get("grp_events") or {}).get(str(r["name"]), [])) for r in results}
+    events = {}
     for r in results:
         cs_ = gt.clock_start_of(r["df"], r.get("settings"))
-        for ev in event_annotations:
-            tr = ev.get("target_recordings") or ["All recordings"]
-            if "All recordings" not in tr and str(r["name"]) not in tr:
-                continue
-            ev2 = resolve_event_clock(ev, cs_, str(r["name"]))
-            if ev2 is not None and (str(r["name"]), ev2["start_sec"]) not in {
-                    (str(r["name"]), a) for a, _ in events[str(r["name"])]}:
-                events[str(r["name"])].append((float(ev2["start_sec"]), str(ev2.get("name"))))
+        events[str(r["name"])] = [(float(e["start_sec"]), str(e.get("name")))
+                                  for e in filter_events_for_context(event_annotations, str(r["name"]), "", cs_)]
     if display_mode == "Group analysis" and ss.get("grp_view") == "Event response & signal check" \
             and ss.get("sc_last"):
         view["signal check on screen"] = {k: ss["sc_last"][k] for k in ("event", "signal", "baseline", "response")}
@@ -3189,6 +3081,25 @@ else:
         help=("Side-by-side: 2-4 graphs of your choice, from any recordings, side by side, top / bottom or "
               "in a 2×2 grid. They zoom together, and raw 465 + 405 can be shown on the full 0–3.3 V scale."),
     )
+
+    _ev_names = [str(r["name"]) for r in results]
+    _ev_n = evx.count()
+    with st.expander(f"📍 Events ({_ev_n})" if _ev_n else "📍 Events: mark pup in, food in, injections …",
+                     expanded=False):
+        evx.editor(_ev_names)
+        _ev_inst, _ev_bad = evx.refresh(_ev_names, crop_offset_applied)
+        for _b in _ev_bad:
+            th.note(_b, kind="warn")
+        evx.summary()
+        th.explain("How events work",
+                   "Type the time as it was on the clock (**11:30am**, **4:15:30 PM**, or **day 2, 4pm** for a "
+                   "later day; day 1 is the date the recording started), or as the time since the recording "
+                   "started (**1:30:00**, **90m**). Fill in **End** to shade a period.\n\n"
+                   "An event marked on one recording is a real moment, so it also shows on every other recording "
+                   "and FED graph that was running at that time. **All recordings** puts it on each one.\n\n"
+                   "Events show on every graph: single recordings, side-by-side, feeding (FED3) and group graphs. "
+                   "Edit or delete them in the table (select a row, then the bin icon). You can also turn on "
+                   "**📍 Add event** above a graph and click the moment.")
 
     def _prepare_view(_df):
         _v = filter_visual_window(_df, start_sec, end_sec) if use_window else _df
@@ -3287,7 +3198,7 @@ else:
                 fig, key=f"rec{idx}_{safe_name(result['name'])}_{safe_name(kind)}",
                 max_points=MAX_POINTS, clock_start=rec_clock, config=PLOTLY_CONFIG,
                 peaks=kind in ("Main dFF", "Z-score sliding mean", "Z-score range analysis"),
-                peak_default_on=False,
+                peak_default_on=False, mark=str(result["name"]),
             )
             _help = {"Overview": "overview", "Raw channels": "raw_channels", "Main dFF": "main_dff",
                      "Z-score sliding mean": "z_sliding", "Z-score range analysis": "z_range"}.get(kind)

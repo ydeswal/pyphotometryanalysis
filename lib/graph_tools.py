@@ -848,7 +848,7 @@ def download_button(label, data, *args, **kwargs):
 def chart_block(fig, key, *, max_points=12_000, clock_start=None, x_unit_sec=1.0,
                 peaks=False, peak_default_on=False, config=None, ruler=True, compact=False,
                 event_counts=None, time_hover=None, pick_key=None, pick_label="🎯 Select by dragging",
-                pick_default=False):
+                pick_default=False, mark=None):
     """Show one Plotly figure with an optional peaks panel and two-click time"""
     fig = go.Figure(fig)
     st.session_state.setdefault(f"{key}_pts", [])
@@ -869,6 +869,20 @@ def chart_block(fig, key, *, max_points=12_000, clock_start=None, x_unit_sec=1.0
                              disabled=pick_on) \
         if ruler else False
     ruler_on = ruler_on and not pick_on
+    mark_on = False
+    free = bar[2] if not pick_key and not compact else bar[3] if pick_key and not compact else None
+    if mark is not None and clock_start is not None and x_unit_sec == 1.0 and free is not None and not pick_on:
+        mark_on = free.toggle("📍 Add event", key=f"{key}_mark",
+                              help="Click the graph at the moment something happened (pup in, food in ...). "
+                                   "The event is added to 📍 Events and shows on every graph.")
+    if mark_on:
+        ruler_on = False
+        mk = st.columns([1.4, 1.4, 2.2], vertical_alignment="bottom")
+        mk_name = mk[0].text_input("Event name", "Event", key=f"{key}_mk_name")
+        mk_period = mk[1].checkbox("A period (click start, then end)", key=f"{key}_mk_period")
+        mk_first = st.session_state.get(f"{key}_mk_first")
+        mk[2].caption(f"Now click the end of **{mk_name}**." if mk_period and mk_first is not None else
+                      f"Click the graph where **{mk_name}** {'started' if mk_period else 'happened'}.")
     peaks_on = bar[1].toggle("▲▼ Peaks", value=bool(peak_default_on), key=f"{key}_peaks",
                              help="Highest peaks and lowest troughs; remove them one by one.") \
         if peaks else False
@@ -887,7 +901,7 @@ def chart_block(fig, key, *, max_points=12_000, clock_start=None, x_unit_sec=1.0
             target_t, target_y, target_label = _peak_controls(
                 fig, key, lines[pick], x_unit_sec, clock_start, default_markers=True,
                 compact=compact)
-    elif ruler_on and lines:
+    elif (ruler_on or mark_on) and lines:
         tr = fig.data[lines[0]]
         target_t = np.asarray(tr.x, float) * x_unit_sec
         target_y = np.asarray(tr.y, float)
@@ -930,7 +944,9 @@ def chart_block(fig, key, *, max_points=12_000, clock_start=None, x_unit_sec=1.0
                 st.session_state[pick_key] = fp
                 st.rerun()
         return
-    if ruler_on:
+    if mark_on and mk_period and mk_first is not None:
+        _ws_vline(fig, mk_first, color="#dc2626", width=2, dash="dash")
+    if ruler_on or mark_on:
         for k in _line_traces(fig, min_points=2):
             fig.data[k].update(mode="lines+markers", marker=dict(size=6, opacity=0),
                                selected=dict(marker=dict(opacity=0)),
@@ -949,9 +965,22 @@ def chart_block(fig, key, *, max_points=12_000, clock_start=None, x_unit_sec=1.0
                     xv = float(p0["x"]) * x_unit_sec
                 except (KeyError, TypeError, ValueError):
                     xv = None
-                if xv is not None and np.isfinite(xv):
+                if xv is not None and np.isfinite(xv) and mark_on:
+                    import events as evx
+                    if mk_period and mk_first is None:
+                        st.session_state[f"{key}_mk_first"] = xv
+                        st.rerun()
+                    a_, b_ = (sorted((mk_first, xv)) if mk_period else (xv, None))
+                    st.session_state.pop(f"{key}_mk_first", None)
+                    evx.add(mk_name, evx.clock_text(mark, clock_start, a_),
+                            evx.clock_text(mark, clock_start, b_) if b_ is not None and b_ > a_ else "", str(mark))
+                    st.toast(f"📍 {mk_name} added at {fmt_clock(clock_start, a_, date=False)}")
+                    st.rerun()
+                elif xv is not None and np.isfinite(xv):
                     st.session_state[f"{key}_pts"] = [xv] if len(pts) >= 2 else pts + [xv]
                     st.rerun(scope="fragment")
+        if mark_on:
+            return
         _ruler_readout(pts, clock_start, target_t, target_y, target_label, event_counts)
     else:
         st.plotly_chart(fig, width="stretch", config=cfg, key=f"{key}_chart")
@@ -1201,6 +1230,26 @@ def render_workspace(results, roi, prepare_df, colors=None, max_points=12_000,
             lo, hi = yr[ch["kind"]]
             pad = 0.05 * (hi - lo if hi > lo else 1.0)
             fig.update_yaxes(range=[lo - pad, hi + pad], row=r, col=cc)
+
+    import events as evx
+    for ch, (r, cc) in zip(choices, cells):
+        if not ch["t"].size:
+            continue
+        lo_, hi_ = float(np.nanmin(ch["t"])), float(np.nanmax(ch["t"]))
+        for e in evx.for_recording(names[ch["rec"]], starts[ch["rec"]]):
+            x, xe = e["start_sec"] + offs[ch["rec"]], e["end_sec"]
+            xe = xe + offs[ch["rec"]] if xe is not None else None
+            if x > hi_ or (xe if xe is not None else x) < lo_:
+                continue
+            col = e["color"]
+            if xe is not None and xe > x:
+                fig.add_vrect(x0=max(x, lo_), x1=min(xe, hi_), fillcolor=col, opacity=0.14, line_width=0,
+                              layer="below", row=r, col=cc)
+            if x >= lo_:
+                fig.add_vline(x=x, line=dict(color=col, width=1.4, dash="dot"), row=r, col=cc)
+            fig.add_annotation(x=max(x, lo_), y=1.0, yref="y domain", xanchor="left", yanchor="top",
+                               text=f"<b>{e['name']}</b>", showarrow=False, font=dict(color=col, size=10),
+                               bgcolor="rgba(255,255,255,0.8)", row=r, col=cc)
 
     xs = [ch["t"] for ch in choices if ch["t"].size]
     if not xs:

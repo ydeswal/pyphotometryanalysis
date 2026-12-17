@@ -213,31 +213,40 @@ def _apply_axis(fig, S, alignment, ref, lights_on, rows=None):
 
 
 def _event_lines(fig, evs, rows=None, x_span=None):
-    """Dashed red line for every (x, label); one label per cluster at the top."""
-    evs = [(float(x), str(l)) for x, l in evs if x is not None and np.isfinite(x)]
+    """Dashed line for every event (x, label[, x_end, colour]), a shaded band for a period; one label per cluster
+    at the top."""
+    evs = [(float(e[0]), str(e[1]), e[2] if len(e) > 2 else None, e[3] if len(e) > 3 else _EV)
+           for e in evs if e[0] is not None and np.isfinite(e[0])]
     if not evs:
         return
-    for x in sorted({round(x, 3) for x, _ in evs}):
-        kw = dict(x=x, line=dict(color=_EV, width=1.1, dash="dash"), layer="above")
-        if rows:
-            for r in rows:
-                fig.add_vline(row=r, col=1, **kw)
-        else:
-            fig.add_vline(**kw)
-    tol = (x_span or (max(x for x, _ in evs) - min(x for x, _ in evs) or 1.0)) * 0.012
+    seen = set()
+    for x, _, xe, col in sorted(evs, key=lambda e: e[0]):
+        k = (round(x, 3), xe if xe is None else round(xe, 3), col)
+        if k in seen:
+            continue
+        seen.add(k)
+        kw = dict(x=x, line=dict(color=col, width=1.1, dash="dash"), layer="above")
+        band = dict(x0=x, x1=xe, fillcolor=_rgba(col, 0.13), line_width=0, layer="below") \
+            if xe is not None and xe > x else None
+        for r in (rows or [None]):
+            rc = dict(row=r, col=1) if r else {}
+            fig.add_vline(**kw, **rc)
+            if band:
+                fig.add_vrect(**band, **rc)
+    tol = (x_span or (max(e[0] for e in evs) - min(e[0] for e in evs) or 1.0)) * 0.012
     clusters = []
-    for x, lab in sorted(evs):
+    for x, lab, _, col in sorted(evs, key=lambda e: e[0]):
         if clusters and clusters[-1][2] == lab and x - clusters[-1][1] <= tol:
             clusters[-1][1] = x
             clusters[-1][3] += 1
         else:
-            clusters.append([x, x, lab, 1])
+            clusters.append([x, x, lab, 1, col])
     level = []
-    for a, b, lab, n in clusters:
+    for a, b, lab, n, col in clusters:
         y = 1.0 - 0.045 * (sum(1 for xx in level if abs(xx - a) < tol * 8) % 3)
         level.append(a)
         fig.add_annotation(x=(a + b) / 2, y=y, xref="x", yref="paper", showarrow=False, yanchor="bottom",
-                           text=f"{lab}" + (f" ×{n}" if n > 1 else ""), font=dict(size=11, color=_EV),
+                           text=f"{lab}" + (f" ×{n}" if n > 1 else ""), font=dict(size=11, color=col),
                            bgcolor="rgba(255,255,255,0.75)")
 
 def _band_traces(fig, x, c, lo, hi, n, color, name, row=None, show=True, unit="", sm=1.0):
@@ -423,8 +432,10 @@ def each_figure(S, F_counts, members, alignment, ref, lights_on, darks, layout, 
                                          hoverinfo="skip", name="pellet"), row=row, col=1, secondary_y=False)
         for a, b in darks:
             fig.add_vrect(x0=a, x1=b, fillcolor=_DARK, line_width=0, layer="below", row=row, col=1)
-        for x, lab in row_events.get(i, []):
-            fig.add_vline(x=x, line=dict(color=_EV, width=1.1, dash="dash"), row=row, col=1)
+        for x, lab, xe, col in row_events.get(i, []):
+            fig.add_vline(x=x, line=dict(color=col, width=1.1, dash="dash"), row=row, col=1)
+            if xe is not None and xe > x:
+                fig.add_vrect(x0=x, x1=xe, fillcolor=_rgba(col, 0.13), line_width=0, layer="below", row=row, col=1)
     x0, x1 = _apply_axis(fig, S, alignment, ref, lights_on, rows=list(range(1, k + 1)))
     allev = [e for v in row_events.values() for e in v]
     if allev:
@@ -477,7 +488,7 @@ def heatmap_figure(S, F, alignment, ref, lights_on, sig_label, centred, height_m
     pos = {orig: k for k, orig in enumerate(order)}
     ex, ey, et = [], [], []
     for i, evs in (row_events or {}).items():
-        for x, lab in evs:
+        for x, lab, *_ in evs:
             ex.append(x)
             ey.append(labels[pos[i]])
             et.append(lab)
@@ -623,85 +634,33 @@ def resolve_events(ev_df, recordings, clock_starts):
 
 
 def _events_editor(names, clock_starts):
-    """Event table (any number of events, each for all or one recording) with a quick-add row."""
+    """Every recording's events (from the one events list above the graphs, plus event files) ->
+    {recording: [(seconds since its start, label), ...]}; periods go to ss['grp_event_spans']."""
+    import events as evx
     ss = st.session_state
-    cols = ["event", "recording", "time", "time is"]
-    if "grp_events_base" not in ss:
-        ss["grp_events_base"] = pd.DataFrame([], columns=cols)
-        ss["grp_events_ver"] = 0
-    with st.expander("Events", expanded=not len(ss["grp_events_base"])):
-        th.explain("How events work",
-                   "Mark moments in the recordings, e.g. food going in or an injection.\n\n"
-                   "* **Recording time**: `60`, `1:00` or `0:01:00` all mean one minute after that recording "
-                   "started.\n* **Clock time**: the time of day, e.g. `8:25:30 PM`; each recording places it on "
-                   "its own timeline. For a recording over more than one day add the day: `day 2, 4pm` (also "
-                   "`day2,4pm`, `d2 4pm`). Day 1 is the date the recording started; a time without a day is the "
-                   "first one inside the recording.\n* One row can apply to every recording or to one.\n\n"
-                   "Events show as dashed red lines in every group graph, can be used to line recordings up "
-                   "(*Line recordings up by → Time since an event*), are graded in *Event response & signal "
-                   "check*, and the AI can answer questions about them.")
-        q = st.columns([1.3, 1.0, 1.1, 1.0])
-        lab = q[0].text_input("Event", "Food in", key="grp_q_label")
-        when = q[1].text_input("Time", "1:00", key="grp_q_time")
-        kind = q[2].selectbox("Time is", EVENT_TIME_KINDS, key="grp_q_kind")
-        q[3].write("")
-        if q[3].button("Add to every recording", key="grp_q_add", width="stretch"):
-            cur = ss.get("grp_events_cur", ss["grp_events_base"])
-            ss["grp_events_base"] = pd.concat([cur, pd.DataFrame([{"event": lab, "recording": "All recordings",
-                                                                   "time": when, "time is": kind}])],
-                                              ignore_index=True)
-            ss["grp_events_ver"] += 1
-            st.rerun()
-        ed = st.data_editor(ss["grp_events_base"], key=f"grp_events_{ss['grp_events_ver']}", num_rows="dynamic",
-                            hide_index=True, width="stretch",
-                            column_config={
-                                "event": st.column_config.TextColumn("Event", required=True),
-                                "recording": st.column_config.SelectboxColumn(
-                                    "Recording", options=["All recordings"] + list(names), required=True,
-                                    default="All recordings"),
-                                "time": st.column_config.TextColumn("Time", help="Recording time: 60, 1:00, 0:01:00 or "
-                                                                 "30:00:00. Clock time: 4pm, 8:25:30 PM, or "
-                                                                 "day 2, 4pm for a later day."),
-                                "time is": st.column_config.SelectboxColumn("Time is", options=EVENT_TIME_KINDS,
-                                                                            default=EVENT_TIME_KINDS[0]),
-                            })
-        ss["grp_events_cur"] = ed
-        ev, bad = resolve_events(ed, list(names), clock_starts)
-        fe = ss.get("file_events") or {}
-        if fe and ss.get("show_file_events", True):
-            n_fe = 0
-            for r in names:
-                for e in fe.get(r, []):
-                    ev[r].append((float(e["start"]), str(e["label"])))
-                    n_fe += 1
-                ev[r].sort()
-            if n_fe:
-                st.caption(f"Also included: {n_fe} events from event files (sidebar → Events from event files).")
-        for b in bad:
-            st.markdown(f'<div class="pp-note warn">Event {b}</div>', unsafe_allow_html=True)
-        if any(ev.values()):
-            import timeparse as tp
-
-            def _when(r, s_):
-                cs_ = clock_starts.get(r)
-                if cs_ is None:
-                    return ""
-                ts_ = pd.Timestamp(cs_) + pd.Timedelta(seconds=s_)
-                anc = tp.anchor_for(cs_)
-                multi = tp.SPANS.get(r) and tp.day_of(pd.Timestamp(cs_) + pd.Timedelta(
-                    seconds=float(tp.SPANS[r][1] or 0)), anc) > 1
-                return (f" ({tp.day_label(ts_, anc)}, " if multi else " (") + \
-                    gt.fmt12(ts_, 0, date=False) + ")"
-            th.explain("Where each event landed", "\n".join(
-                f"* **{r}**: " + ", ".join(f"{l} at {gt.fmt_hms(s_, 1)}" + _when(r, s_) for s_, l in v)
-                for r, v in ev.items() if v))
+    ev, spans = {}, {}
+    fe = ss.get("file_events") or {} if ss.get("show_file_events", True) else {}
+    for r in names:
+        drawn = evx.for_recording(r, clock_starts.get(r))
+        ev[r] = sorted([(float(d["start_sec"]), str(d["name"])) for d in drawn]
+                       + [(float(e["start"]), str(e["label"])) for e in fe.get(r, [])])
+        spans[r] = [(float(d["start_sec"]), d["end_sec"], str(d["name"]), d["color"]) for d in drawn]
+    n = len({e["row"] for e in evx.instances()})
+    st.caption(("📍 " + (f"{n} event(s) from **📍 Events** (above) are drawn on these graphs; add or change them "
+                         "there." if n else "No events yet: add them in **📍 Events** above (e.g. Pup in, "
+                                            "11:30am) and they show on every group graph."))
+               + (f" Also included: {sum(len(fe.get(r, [])) for r in names)} events from event files."
+                  if any(fe.get(r) for r in names) else ""))
     ss["grp_events"] = ev
+    ss["grp_event_spans"] = spans
     return ev
 
 
 def _row_events(S, members, alignment, ref, label=None):
-    """{row index of S: [(x on the shared axis, label)]}; collapsed animal rows get all their recordings' events."""
+    """{row index of S: [(x, label, x_end or None, colour)] on the shared axis}; collapsed animal rows get all
+    their recordings' events."""
     out = {}
+    spans = st.session_state.get("grp_event_spans") or {}
     by_name = {m["name"]: m for m in members}
     for i, rname in enumerate(S["rows"]):
         if rname in by_name:
@@ -713,7 +672,12 @@ def _row_events(S, members, alignment, ref, label=None):
             off = ga.align_offset(m, alignment, ref)
             if off is None:
                 continue
-            evs += [(sec + off, lab) for sec, lab in m.get("events", []) if label is None or lab == label]
+            sp = {(round(a, 3), lab): (b, c) for a, b, lab, c in spans.get(m["name"], [])}
+            for sec, lab in m.get("events", []):
+                if label is not None and lab != label:
+                    continue
+                b, c = sp.get((round(sec, 3), lab), (None, _EV))
+                evs.append((sec + off, lab, b + off if b is not None else None, c))
         if evs:
             out[i] = evs
     return out

@@ -664,6 +664,9 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
         t1 = float(max(ps.max(), *fed3.to_seconds(cov["stop"], cs))) if len(ps) else 3600.0
 
     evs = []
+    if res is None and cs is not None:
+        import events as evx
+        evs = evx.for_clock(cs, t0, t1)
     if events is not None and res is not None and cs is not None:
         try:
             evs = [e for e in (events(str(res["name"]), cs) or []) if e.get("start_sec") is not None
@@ -711,7 +714,7 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
                              grams_each, bin_min, int(height_mult * (860 if health else 760)), extra=extra,
                              time_mode=time_mode, has_recording=t is not None, health=health, events=evs)
         gt.chart_block(fig, key=key, max_points=max_points, clock_start=cs, config=config,
-                       peaks=t is not None, event_counts=counts,
+                       peaks=t is not None, event_counts=counts, mark=str(res["name"]) if res is not None else None,
                        time_hover="clock+recording" if t is not None else "clock")
         th.explain("How to read this", "Grey bands: the FED was not being logged, so intake there is unknown (not zero). "
                    "Ticks above the trace and shaded bands mark pellets and meals. Hover the bars for "
@@ -733,7 +736,7 @@ def render(results, fed, roi, prepare_df, max_points=12_000, height_mult=1.0, co
         fig = overlay_figure(t, y, sig_label, pellets_s, retrieval, meals, grid, rate, gaps, t0, t1, cs,
                              rate_win, h, extra=extra, time_mode=time_mode, health=health, events=evs)
         gt.chart_block(fig, key=key, max_points=max_points, clock_start=cs, config=config,
-                       peaks=True, event_counts=counts, time_hover="clock+recording")
+                       peaks=True, event_counts=counts, mark=str(res["name"]) if res is not None else None, time_hover="clock+recording")
         th.explain("How to read this", "Each orange dot is a pellet taken, placed on the signal at that moment. Dotted line: "
                    "eating rate. Turn on ▲▼ Peaks to see whether the highest peaks and lowest troughs "
                    "sit near eating; the 📏 ruler gives the time from a pellet to a peak.")
