@@ -22,7 +22,7 @@ VALUE_WIDGETS = ("checkbox", "toggle", "radio", "selectbox", "multiselect", "sel
 OTHER_WIDGETS = ("button", "download_button", "file_uploader", "data_editor", "plotly_chart", "dataframe",
                  "form_submit_button", "chat_input", "camera_input", "audio_input", "link_button", "date_input",
                  "time_input")
-SKIP_KEYS = {"results", "derived_results", "staged", "stage_dir", "fed_staged", "fed_dir", "fed_sig", "fed_data",
+SKIP_KEYS = {"results", "_tp_spans", "_tp_anchors", "derived_results", "staged", "stage_dir", "fed_staged", "fed_dir", "fed_sig", "fed_data",
              "upload_gen", "fed_gen", "auto_run", "file_events", "init", "ai_keys", "chat_password", "_proc_prev"}
 PRIVATE = ("ai_key", "password", "secret", "token", "api_key")
 TIME_COLS = ("time_sec", "clock_unix", "elapsed_sec")

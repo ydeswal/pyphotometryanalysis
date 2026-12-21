@@ -10,15 +10,49 @@ window boxes). Day 1 is the calendar date the recording started, day 2 the next 
 from __future__ import annotations
 
 import re
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 
 import pandas as pd
 
+class _PerSession(MutableMapping):
+    """A dict kept in the browser session's own state when run inside the app (so two open tabs, each with its
+    own recordings, do not overwrite each other's), and in a plain dict otherwise (scripts, tests)."""
+
+    def __init__(self, key):
+        self._key, self._plain = key, {}
+
+    def _d(self):
+        try:
+            from streamlit.runtime.scriptrunner import get_script_run_ctx
+            if get_script_run_ctx() is not None:
+                import streamlit as st
+                return st.session_state.setdefault(self._key, {})
+        except Exception:
+            pass
+        return self._plain
+
+    def __getitem__(self, k):
+        return self._d()[k]
+
+    def __setitem__(self, k, v):
+        self._d()[k] = v
+
+    def __delitem__(self, k):
+        del self._d()[k]
+
+    def __iter__(self):
+        return iter(dict(self._d()))
+
+    def __len__(self):
+        return len(self._d())
+
+
 # recording name -> (clock start, duration in s) of the recording as loaded, before any crop. Set by app.py on
 # every run, so a typed "day 2, 4pm" means the same moment whether or not the recording is cropped.
-SPANS: dict = {}
+SPANS = _PerSession("_tp_spans")
 # clock start (ms) of a cropped recording -> clock start of the recording it was cut from (for day numbers)
-ANCHORS: dict = {}
+ANCHORS = _PerSession("_tp_anchors")
 
 _DAY_FIRST = re.compile(r"^(?:day|d)\s*(\d{1,3})(?![\d:])\s*[,;@]?\s*(.*)$", re.I)
 _DAY_LAST = re.compile(r"^(.*?)[\s,;@]*(?<![a-z])(?:on\s+)?(?:day|d)\s*(\d{1,3})$", re.I)

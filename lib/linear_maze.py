@@ -77,7 +77,7 @@ def condition_of(*texts):
     out = []
     if re.search(r"non[\s_-]*lac|(?<![a-z])nl(?![a-z])", s):
         out.append("non-lactating")
-    elif re.search(r"(?<![a-z])lac", s):
+    elif re.search(r"(?<![a-z])lac|(?<![a-z0-9])l(?![a-z0-9])", s):
         out.append("lactating")
     if "preg" in s:
         out.append("pregnant")
@@ -122,6 +122,7 @@ def parse_time_cell(value, number_format=""):
         return out
     text = str(value).strip()
     out["raw"] = text
+    text = text.lstrip("( ")
     m = _TIME_TXT.match(text)
     if m:
         secs = int(m.group(2))
@@ -157,10 +158,16 @@ def _clean_note(note):
     return n
 
 
-def _header_roles(headers):
-    """Column index -> ('start'|'reach'|'end'|'chow'|'skip', trial number)."""
+def _header_roles(headers, trial=0):
+    """Column index -> ('start'|'reach'|'end'|'got'|'notes'|'chow'|'skip', trial number).
+
+    `trial` is the last trial already numbered (for a second header row that carries on to the right).
+    The easy template's visible 'Trial ended at' / 'Got the pup?' columns are read directly; its hidden
+    'Pup N retrieved' column is then skipped, so a trial block copied without it still works.
+    """
     roles = {}
-    trial = 0
+    has_end = set()
+    first = trial
     for j, h in enumerate(headers):
         s = str(h or "").strip().lower()
         if not s:
@@ -169,14 +176,42 @@ def _header_roles(headers):
             roles[j] = ("skip", trial)
         elif "chow" in s:
             roles[j] = ("chow", 0)
-        elif "door" in s or "pup in" in s:
+        elif "door" in s or "pup in" in s or re.fullmatch(r"pup\s*\d+", s):
             trial += 1
             roles[j] = ("start", trial)
         elif "reach" in s:
-            roles[j] = ("reach", max(trial, 1))
-        elif "retr" in s:
+            if trial == first or any(r == ("reach", trial) or (r[0] in ("end", "got") and r[1] == trial)
+                                 for r in roles.values()):
+                trial += 1  # a reach with no door column before it starts the next trial
+            roles[j] = ("reach", trial)
+        elif "ended" in s or "trial end" in s:
             roles[j] = ("end", max(trial, 1))
+            has_end.add(max(trial, 1))
+        elif "got the pup" in s:
+            roles[j] = ("got", max(trial, 1))
+        elif "retr" in s:
+            k = max(trial, 1)
+            roles[j] = ("skip", k) if k in has_end else ("end", k)
+        elif s in ("notes", "note", "comments", "comment"):
+            roles[j] = ("notes", 0)
+        elif s in ("mouse id", "mouse"):
+            roles[j] = ("mouse", 0)
+        elif s == "condition":
+            roles[j] = ("cond", 0)
     return roles
+
+
+_GOT = {"yes": "retrieved", "y": "retrieved", "no": "not_retrieved", "n": "not_retrieved",
+        "partial": "partial"}
+
+
+def _col_letter(j):
+    s = ""
+    j += 1
+    while j:
+        j, r = divmod(j - 1, 26)
+        s = chr(65 + r) + s
+    return s
 
 
 def looks_like_sheet(headers):
@@ -213,6 +248,19 @@ def read_wide_csv(path):
     return _parse_sheets([(Path(path).stem, grid)], Path(path).name)
 
 
+def _sub_header(row, roles):
+    """A row with no mouse label that names columns to the right of the header (trials 5, 6 ...)."""
+    if not row or (row[0].value is not None and str(row[0].value).strip()):
+        return {}
+    last = max(roles) if roles else 0
+    heads = [c.value if j > last else None for j, c in enumerate(row)]
+    if any(parse_time_cell(c.value, c.number_format)["sec"] is not None for c in row):
+        return {}
+    first = max([k for r, k in roles.values() if r in ("start", "reach", "end")], default=0)
+    ext = _header_roles(heads, trial=first)
+    return ext if len(ext) >= 2 else {}
+
+
 def _parse_sheets(sheets, source):
     msgs = []
     rows = []
@@ -223,6 +271,18 @@ def _parse_sheets(sheets, source):
         if hdr_i is None:
             continue
         roles = _header_roles([c.value for c in grid[hdr_i]])
+        ext = {}
+        sub_rows = set()
+        for i, r in enumerate(grid[hdr_i + 1:], hdr_i + 1):
+            e = _sub_header(r, roles)
+            if e:
+                ext.update(e)
+                sub_rows.add(i)
+        last_main = max([k for r, k in roles.values() if r in ("start", "reach", "end")], default=0)
+        lead = min([k for r, k in ext.values() if r in ("reach", "end")] or [0])
+        lead = lead if lead > last_main and ("start", lead) not in ext.values() else 0
+        main_chow = [j for j, (r, _) in roles.items() if r == "chow"]
+        all_roles = {**roles, **ext}
         m = _SHEET_DATE.search(title)
         sheet_date = ""
         if m:
@@ -234,31 +294,77 @@ def _parse_sheets(sheets, source):
                 sheet_date = ""
         loose = []
         sheet_rows = []
-        for r in grid[hdr_i + 1:]:
+        for i, r in enumerate(grid[hdr_i + 1:], hdr_i + 1):
+            if i in sub_rows:
+                continue
             label = r[0].value if r else None
-            cells = {j: parse_time_cell(c.value, c.number_format) for j, c in enumerate(r) if j in roles}
+            if label is None or not str(label).strip():
+                # the template's label column is a formula; a file saved without Excel has no value there
+                parts = [str(r[j].value).strip() for j, (role, _) in sorted(all_roles.items())
+                         if role in ("mouse", "cond") and j < len(r) and r[j].value is not None]
+                label = " ".join(p for p in parts if p) or None
+            cells = {j: parse_time_cell(c.value, c.number_format) for j, c in enumerate(r)
+                     if j in all_roles and all_roles[j][0] not in ("got", "notes", "mouse", "cond")}
             if label is None or not any(v["sec"] is not None for v in cells.values()):
                 loose += [str(c.value).strip() for c in r if isinstance(c.value, str) and c.value.strip()
                           and not (label is not None and c is r[0])]
                 continue
             label = str(label).strip()
+            row_roles = dict(all_roles)
+            uses_ext = any(cells.get(j, {}).get("sec") is not None for j in ext)
+            # A chow cell that holds a pup's door time ("29.48(pup)"), or the old chow column when the
+            # row carries on to the right under a second header: that cell opens the next trial.
+            n_last = max([k for (rr, k) in row_roles.values() if rr in ("start", "reach", "end")], default=0)
+            for j in main_chow:
+                c = cells.get(j)
+                if not c or c["sec"] is None:
+                    continue
+                if (uses_ext and lead) or re.search(r"(?i)\bpup", c["note"]):
+                    k = lead if (uses_ext and lead) else n_last + 1
+                    row_roles[j] = ("start", k)
+                    c["note"] = re.sub(r"(?i)\(?\s*pup\s*\)?", "", c["note"]).strip(" ,;()")
+            unread = [_col_letter(j) for j, c in enumerate(r) if j > 0 and j not in row_roles
+                      and parse_time_cell(c.value, c.number_format)["sec"] is not None]
+            if unread:
+                msgs.append(f"{source} / {title}: {label} has times in column{'s' if len(unread) > 1 else ''} "
+                            f"{', '.join(unread)} with no heading; they were not read. Add a heading "
+                            f"(Door open / Reached pup / Trial ended at) or use a {CSV_NAME}.")
             base = {"source": source, "sheet": title, "sheet_date": sheet_date,
                     "mouse_label": label, "mouse": mouse_name(label), "condition": condition_of(label)}
             trials = {}
-            for j, (role, k) in sorted(roles.items()):
-                if role in ("skip",):
+            got = {}
+            notes = []
+            for j, (role, k) in sorted(row_roles.items()):
+                if role == "skip":
                     continue
-                trials.setdefault(0 if role == "chow" else k, {})[role] = cells.get(j, parse_time_cell(None))
+                if role in ("mouse", "cond"):
+                    continue
+                if role in ("got", "notes"):
+                    v = r[j].value if j < len(r) else None
+                    v = "" if v is None else str(v).strip()
+                    if role == "got" and v:
+                        got[k] = _GOT.get(v.lower(), "")
+                    elif v:
+                        notes.append(v)
+                    continue
+                cell = cells.get(j, parse_time_cell(None))
+                slot = trials.setdefault(0 if role == "chow" else k, {})
+                if role == "chow" and slot.get("chow", {}).get("sec") is not None and cell["sec"] is None:
+                    continue
+                slot[role] = cell
             for k in sorted(t for t in trials if t):
                 tr = trials[k]
                 st_, re_, en = (tr.get(x, parse_time_cell(None)) for x in ("start", "reach", "end"))
                 if st_["sec"] is None and re_["sec"] is None and en["sec"] is None:
                     continue
-                notes = [n for n in (_clean_note(en["note"]), st_["note"], re_["note"]) if n]
+                note_k = [n for n in (_clean_note(en["note"]), st_["note"], re_["note"]) if n]
+                if k == 1:
+                    note_k += [n for n in notes if n not in note_k]
+                outcome = got.get(k) or _outcome(en["note"], en["sec"] is not None)
                 sheet_rows.append({**base, "trial": str(k), "kind": "pup",
                                    "start_s": st_["sec"], "reach_s": re_["sec"], "end_s": en["sec"],
-                                   "outcome": _outcome(en["note"], en["sec"] is not None),
-                                   "note": "; ".join(notes),
+                                   "outcome": outcome,
+                                   "note": "; ".join(note_k),
                                    "check": "; ".join(f for f in (st_["flag"], re_["flag"], en["flag"]) if f),
                                    "as_entered": " | ".join(x["raw"] or "-" for x in (st_, re_, en))})
             ch = trials.get(0, {}).get("chow")
@@ -355,12 +461,38 @@ def _r(v):
     return None if v is None or not np.isfinite(v) else round(float(v), 1)
 
 
+def _covers(a, b):
+    """True when every time in sheet rows `b` is also in `a` (a may hold more trials or more times)."""
+    have = {(r.trial, r.kind): r for r in a.itertuples()}
+    for r in b.itertuples():
+        x = have.get((r.trial, r.kind))
+        if x is None:
+            return False
+        for c in ("start_s", "reach_s", "end_s"):
+            v = _r(getattr(r, c))
+            if v is not None and v != _r(getattr(x, c)):
+                return False
+        if r.outcome and r.outcome != x.outcome:
+            return False
+    return True
+
+
+def _pick_sheet(cands):
+    """Of several sheets for one mouse, the one that holds all the others, else the most complete."""
+    for g in cands:
+        if all(_covers(g, h) for h in cands):
+            return g
+    return max(cands, key=lambda g: (int(g[["start_s", "reach_s", "end_s"]].notna().to_numpy().sum()),
+                                     len(g)))
+
+
 def assign(csv_tables, book_tables, recordings):
     """Give every recording its trials.
 
     csv_tables: DataFrames from `read_events_csv` (rows already name a recording).
     book_tables: DataFrames from `read_workbook` (rows name a mouse; matched by mouse ID, and by the
-        sheet's date when a mouse ID appears in more than one sheet).
+        sheet's date when a mouse ID appears in more than one sheet; if several still fit, the sheet
+        that holds the others' times is used, else the most complete one, with a message).
     recordings: list of recording names.
     -> (events DataFrame with EVENT_COLS + 'source', list of messages)
     """
@@ -405,12 +537,16 @@ def assign(csv_tables, book_tables, recordings):
                 dated = [g for g in cands if g["sheet_date"].iloc[0] and g["sheet_date"].iloc[0] ==
                          recording_date(rec)]
                 undated = [g for g in cands if not g["sheet_date"].iloc[0]]
-                cands = dated if len(dated) == 1 else (undated if len(undated) == 1 and not dated else cands)
+                cands = dated if dated else (undated if len(undated) == 1 else cands)
             if len(cands) > 1:
-                msgs.append(f"{rec}: mouse {mouse_name(rec)} appears in {len(cands)} sheets with different "
-                            f"times ({', '.join(sorted({g['sheet'].iloc[0] for g in cands}))}); none used. "
-                            f"Use a {CSV_NAME} that names the recording.")
-                continue
+                best = _pick_sheet(cands)
+                where = lambda g: f"{g['source'].iloc[0]} / {g['sheet'].iloc[0]}"
+                if not all(_covers(best, g) for g in cands):
+                    msgs.append(f"{mouse_name(rec)} ({rec}): the times differ between "
+                                f"{' and '.join(sorted({where(g) for g in cands}))}. Used {where(best)} "
+                                f"({(best['kind'] == 'pup').sum()} trials). Check the event table below, or "
+                                f"upload only one sheet for this mouse.")
+                cands = [best]
             if not cands:
                 continue
             g = cands[0].copy()
