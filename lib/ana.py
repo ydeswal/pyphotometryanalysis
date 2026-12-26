@@ -754,7 +754,8 @@ def process_one_recording(ppd_path: Path, roi: str, save_full: bool):
             data[ch] = None
 
     n_analysis = len(processed["dFF"])
-    time_analysis = pc.ppd_time_axis(clock, n_analysis, step=decim)
+    # each analysis sample is the mean of `decim` raw samples, so its time is the middle of that block
+    time_analysis = pc.samples_to_seconds(clock, np.arange(n_analysis, dtype=np.float64) * decim + (decim - 1) / 2.0)
 
     data_layout_note = data.get("layout_note", "")
     data.clear()

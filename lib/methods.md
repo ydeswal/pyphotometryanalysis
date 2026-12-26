@@ -113,6 +113,16 @@ match for other devices that log wall-clock time (FED3 `PC_Timestamp`, LIQ HD
 `pc_clock`). The sidebar can switch to the stamps
 ($t_k$ = fitted stamp − $T_0$).
 
+**Which clock the graphs use.** The paragraph above describes the older acquisition build, whose stamps came
+from the Windows performance counter. The current recorder stamps every sample with the Windows system clock
+itself (the header says `"source": "system_clock"`), the same clock FED3 writes. For those files the time axis
+follows the fitted stamps by default, so photometry and FED3 share one clock; for the older files it stays on
+$k/f_s$. The sidebar (**Time axis for PC-timestamped .ppd files**) overrides either choice.
+
+**Events labelled in the recorder** carry both a sample number and a clock time. On a PC-clock time axis they are
+placed by their clock time, which keeps them on the sample they were pressed at when data was lost or the two
+clocks drift; otherwise by their sample number.
+
 **Lost samples.** If samples are lost, the PC sees time pass that the sample
 counter does not. The block lower envelope then steps up and stays up. Steps
 over 0.2 s are located to the exact sample, and the time axis jumps by the
@@ -167,6 +177,14 @@ than 10 per second" has no work to do.
 
 ---
 
+### Recordings faster than 20 Hz
+
+After the 10 Hz low-pass, recordings sampled faster than 20 Hz are averaged in whole blocks down to about 20 to
+26 Hz for the analysis (130 Hz: blocks of 5 samples = 26 Hz). The 10 Hz filter has already removed everything
+such a rate cannot hold. Each averaged value is stamped with the middle of its block.
+
+---
+
 ## Step 3. Motion correction: fitting 405 onto 465
 
 The paper: *"Motion correction was performed by finding a linear best fit to
@@ -191,8 +209,8 @@ variance explained by the fitted 405:
 
 $$R^2 = 1 - \frac{\sum_t [S(t) - \hat{U}(t)]^2}{\sum_t [S(t) - \bar{S}]^2}$$
 
-The app's OLS is checked against `scipy.stats.linregress` in `test_core.py`
-and agrees to 9 decimal places.
+The app's OLS is checked against `scipy.stats.linregress` in
+`tests/test_crosscheck.py` and agrees to 9 decimal places.
 
 ### Why a negative slope is rejected
 
@@ -352,6 +370,45 @@ $$\Delta F = S_{bc} - \text{motion}, \qquad \frac{\Delta F}{F_0} = \frac{\Delta 
 Fitting on bleach-corrected traces stops slow bleaching trends from dominating
 the 405 regression. If the exponential fit fails to converge, the app falls
 back to the Douglass pipeline and says so.
+
+---
+
+## Alternative pipeline: Robust (2025)
+
+Selectable in **Processing method → Pipeline**. It answers two weaknesses of the default: a least-squares fit is
+pulled by real activity, and a control that moves against the signal should not be subtracted at all.
+
+1. **Fit.** The control is fitted to the signal with iteratively reweighted least squares and Tukey's bisquare
+   weights, $w = (1 - u^2)^2$ for $|u| < 1$ and 0 beyond, $u = \text{residual} / (1.4 \cdot 1.4826 \cdot \text{MAD})$
+   (Keevers & Jean-Richard-dit-Bressel 2025). Samples far from the line, which is where real activity sits, get
+   no weight. With a **reference period**, the line is fitted on that period only and applied to the whole
+   recording.
+2. **Is the control usable?** Both channels are reduced to their fast part (1-s means minus a 60-s running
+   median) and correlated. The control is **not** subtracted when the fitted slope is negative, when the fitted
+   control is not positive, or when that correlation is below −0.10 (the control then carries an inverted copy
+   of the signal). **Use the control channel: Always / Never** overrides the automatic choice.
+3. **Too steep a fit.** If the free slope is more than 3 times the plain ratio of the two channels, the control is
+   scaled in proportion instead ($\hat{U} = k\,U$, $k$ = median of $S / U$), because such a slope means a
+   lasting change in the signal was being fitted as bleaching.
+4. **dF/F.** With the control: $\Delta F / F = (S - \hat{U}) / \hat{U}$. Without it: the control's own bleaching
+   curve (a double exponential fitted to its 1-s means) is scaled to the signal and used as the baseline,
+   $\Delta F / F = (S - B) / B$. If the control's fast changes still go with the signal's ($r > 0.30$), that fast
+   part alone is fitted and removed first.
+
+Every one of these decisions is written under **Processing notes** for the recording it was made for.
+
+---
+
+## Comparing groups and time ranges
+
+* **Two groups.** Welch's t-test and Mann-Whitney U treat the groups as different animals. When the same animals
+  are in both groups (same names; at least 3, and at least half of the smaller group), a paired t-test and the
+  Wilcoxon signed-rank test on each animal's difference are given as well. For the same mice measured in two
+  states, report the paired ones.
+* **Average of a time range (Z-score ranges).** The average is taken from the z-score itself inside the range.
+  The 30-minute sliding mean is not used for it: each of its points also holds the 15 minutes before and after,
+  so its average over a range mixes in time outside the range. On real recordings that made a change between two
+  adjoining 30-minute ranges look 20 to 45 % smaller than it was. Min, max and range describe the trace chosen.
 
 ---
 

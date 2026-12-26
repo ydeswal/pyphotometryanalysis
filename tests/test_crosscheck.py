@@ -123,3 +123,71 @@ def test_event_lands_on_its_sample_when_data_was_lost(tmp_path):
     got = evx.header_events(data["header"], start_unix=clock["start_unix"])[0]
     assert abs(got["start_s"] - on_graph) < 0.05
     assert evx._entry_key(got) == evx._entry_key(evx.header_events(data["header"])[0])   # no duplicate on re-upload
+
+
+def test_same_animals_in_two_groups_get_a_paired_test():
+    import pandas as pd
+    import group_analysis as ga
+    from scipy import stats as ss
+    lac = [1.0, 3.0, 5.0, 7.0, 9.0]
+    post = [1.6, 3.5, 5.7, 7.4, 9.8]          # every mouse goes up a little; the mice differ a lot
+    d = pd.DataFrame({"group": ["lac"] * 5 + ["post"] * 5, "unit": list("abcde") * 2, "m": lac + post})
+    _, tests = ga.compare_groups_values(d, "m")
+    p = {t["test"].split(",")[0]: t["p"] for t in tests}
+    assert p["Welch's t-test"] > 0.5            # as separate animals: nothing
+    assert abs(p["paired t-test"] - ss.ttest_rel(post, lac).pvalue) < 1e-12 and p["paired t-test"] < 0.01
+    d2 = d.assign(unit=list("abcde") + list("vwxyz"))   # different animals: no paired test offered
+    assert not any("paired" in t["test"] for t in ga.compare_groups_values(d2, "m")[1])
+
+
+def test_analysis_times_are_the_middle_of_each_averaged_block(tmp_path):
+    """130 Hz recordings are averaged in blocks of 5 samples before the analysis; a step in the signal must be
+    found at its true time, not 2 samples early."""
+    fs, n, step_at = 130, 130 * 120, 130 * 60
+    rng = np.random.default_rng(3)
+    sig = 20000 + rng.integers(0, 60, n) + np.where(np.arange(n) >= step_at, 3000, 0)
+    words = (np.stack([sig, 12000 + rng.integers(0, 60, n)], axis=1) << 1).astype("<u2")
+    h = json.dumps({**HDR, "sampling_rate": fs}).encode()
+    path = tmp_path / "step-2026-11-30-100000.ppd"
+    path.write_bytes(struct.pack("<H", len(h)) + h + words.tobytes())
+    r = subprocess.run([sys.executable, str(ROOT / "lib" / "ana.py"), str(path), "--roi", "G0", "--outdir",
+                        str(tmp_path / "out"), "--no-static-plots", "--save-full", "--export-hz", "26"],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    import pandas as pd
+    df = pd.read_csv(next((tmp_path / "out").rglob("processed_*26Hz*.csv")))
+    raw = df["G0_sig_raw"].to_numpy(float)
+    lo, hi = np.median(raw[:1000]), np.median(raw[-1000:])
+    i = int(np.argmax(raw > (lo + hi) / 2))
+    frac = ((lo + hi) / 2 - raw[i - 1]) / (raw[i] - raw[i - 1])
+    crossing = df["time_sec"][i - 1] + frac * (df["time_sec"][i] - df["time_sec"][i - 1])
+    assert abs(crossing - (step_at - 0.5) / fs) < 0.004
+
+
+def test_range_average_does_not_mix_in_time_outside_the_range():
+    """z steps from 0 to 1 at 1 h. The average of the half hour before must be 0 and of the half hour after 1,
+    whichever trace is drawn (the 30-min sliding mean ramps through the step)."""
+    import ast
+    import pandas as pd
+    src = (ROOT / "app.py").read_text()
+    fn = next(n for n in ast.parse(src).body if getattr(n, "name", "") == "summarize_zscore_ranges")
+    ns = {"np": np, "pd": pd, "seconds_to_hms": lambda s: str(s)}
+    exec(compile(ast.Module([fn], []), "app.py", "exec"), ns)
+    t = np.arange(0, 7200.0)
+    z = (t >= 3600).astype(float)
+    smooth = pc.rolling_mean_by_time(t, z, 1800.0, centered=True)
+    periods = [{"name": "before", "start_sec": 1800, "end_sec": 3599}, {"name": "after", "start_sec": 3600, "end_sec": 5400}]
+    out = ns["summarize_zscore_ranges"](pd.DataFrame({"time_sec": t}), z, smooth, periods, "Sliding mean")
+    assert list(out["Average z-score"].round(6)) == [0.0, 1.0]
+    assert out["Max z-score"][0] > 0.4                      # min / max still describe the drawn sliding mean
+
+
+def test_least_squares_fit_matches_scipy():
+    from scipy import stats as ss
+    rng = np.random.default_rng(4)
+    u = rng.normal(1.0, 0.1, 5000)
+    s_ = 2.5 * u + 0.3 + rng.normal(0, 0.05, 5000)
+    fitted, a, b, info = pc.fit_control_to_signal(u, s_)
+    ref = ss.linregress(u, s_)
+    assert abs(a - ref.slope) < 1e-9 and abs(b - ref.intercept) < 1e-9
+    assert abs(info["r2"] - ref.rvalue ** 2) < 1e-9

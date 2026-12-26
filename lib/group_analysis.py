@@ -621,6 +621,30 @@ def is_extreme_measure(name):
     return any(w in n for w in EXTREME_WORDS) and "above baseline noise" not in n
 
 
+def _paired_tests(d, metric, g1, g2):
+    """Paired tests for two groups that hold the same animals (the same mice measured in two states, e.g.
+    lactating and after weaning). Each animal is then its own control, and a test that treats the groups as
+    different animals wastes that. Given when at least 3 animals, and at least half of the smaller group, are in
+    both groups."""
+    from scipy import stats as ss
+    if "unit" not in d.columns:
+        return []
+    a = d[d["group"] == g1].groupby("unit")[metric].mean()
+    b = d[d["group"] == g2].groupby("unit")[metric].mean()
+    both = [u for u in a.index if u in b.index]
+    if len(both) < 3 or len(both) < 0.5 * min(len(a), len(b)):
+        return []
+    diff = b[both].to_numpy(float) - a[both].to_numpy(float)
+    out = []
+    if np.ptp(diff) > 0:
+        out.append({"test": f"paired t-test, {g2} − {g1} ({len(both)} animals in both)",
+                    "p": float(ss.ttest_1samp(diff, 0.0).pvalue)})
+    if np.any(diff != 0):
+        out.append({"test": f"Wilcoxon signed-rank, {g2} − {g1} ({len(both)} animals in both)",
+                    "p": float(ss.wilcoxon(diff).pvalue)})
+    return out
+
+
 def compare_groups_values(d, metric, vs_zero=True):
     """Statistics for one value per unit (animal or recording) in each group. vs_zero=False leaves out the
     one-group test against 0 (for peak / dip measures, whose no-effect value is not 0)."""
@@ -646,6 +670,7 @@ def compare_groups_values(d, metric, vs_zero=True):
                       "p": float(ss.ttest_ind(a, b, equal_var=False).pvalue)})
         tests.append({"test": f"Mann-Whitney U, {ok[0]} vs {ok[1]}",
                       "p": float(ss.mannwhitneyu(a, b, alternative="two-sided").pvalue)})
+        tests += _paired_tests(d, metric, ok[0], ok[1])
     elif len(ok) >= 3:
         arr = [vals[g] for g in ok]
         tests.append({"test": "one-way ANOVA", "p": float(ss.f_oneway(*arr).pvalue)})

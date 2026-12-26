@@ -2176,7 +2176,9 @@ def _group_compare_block(tab, key, h=1.0, default_metric=None, title="Compare gr
                        f"treat the others as exploratory, or require p < {0.05 / len(n_tests):.3g} "
                        f"(Bonferroni for {len(n_tests)} looks).")
         st.caption("Bars: mean ± SEM; dots: each " + ("animal" if by_animal else "recording") + ". Two groups: "
-                   "Welch's t-test (does not assume equal variances) and Mann-Whitney U (no normality assumption). "
+                   "Welch's t-test (does not assume equal variances) and Mann-Whitney U (no normality assumption); when "
+                   "the same animals are in both groups (same names), a paired t-test and Wilcoxon signed-rank "
+                   "are added, and those are the ones to report. "
                    "Three or more: one-way ANOVA and Kruskal-Wallis, then pairwise Welch t-tests with Holm "
                    "correction. One group: tested against 0 (not offered for peaks and dips, "
                    "whose no-effect value is not 0). With few animals, report the dots, not just p.")

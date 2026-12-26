@@ -1240,11 +1240,15 @@ def summarize_zscore_ranges(df, z, smooth, periods, analysis_trace="Sliding mean
 
         values = z[mask] if analysis_trace == "Raw z-score" else smooth[mask]
         finite = values[np.isfinite(values)]
+        # The average always comes from the z-score itself. Each point of the sliding mean also holds the signal
+        # from half a window before and after it, so its average over a range mixes in the time outside the
+        # range and blurs a before / after comparison. Min, max and range use the chosen trace.
+        inside = z[mask][np.isfinite(z[mask])]
 
-        if finite.size == 0:
+        if finite.size == 0 or inside.size == 0:
             mean_val = min_val = max_val = range_val = np.nan
         else:
-            mean_val = float(np.nanmean(finite))
+            mean_val = float(np.mean(inside))
             min_val = float(np.nanmin(finite))
             max_val = float(np.nanmax(finite))
             range_val = max_val - min_val
@@ -1639,7 +1643,11 @@ def render_zscore_range_controls(base_key):
     st.markdown("#### Z-score range settings")
     c1, c2, c3 = st.columns(3)
     with c1:
-        z_range_trace = st.selectbox("Trace to summarize", ["Sliding mean", "Raw z-score"], index=0, key=f"{base_key}_z_range_trace")
+        z_range_trace = st.selectbox("Trace to summarize", ["Sliding mean", "Raw z-score"], index=0, key=f"{base_key}_z_range_trace",
+                                     help="Used for the min, max and range of each range. The average is always "
+                                          "taken from the z-score itself inside the range: the sliding mean also "
+                                          "holds the signal from half a window outside it, which blurs a before / "
+                                          "after comparison.")
     with c2:
         z_show_average_line = st.checkbox("Show average z-score line", value=True, key=f"{base_key}_z_show_average_line")
     with c3:
