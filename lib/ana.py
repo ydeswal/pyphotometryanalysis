@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 import shutil
+import sys
 import zipfile
 import warnings
 
@@ -1006,6 +1007,16 @@ def parse_args():
     return parser.parse_args()
 
 
+def skip_reason(error):
+    """Why a recording could not be analysed, in one plain line."""
+    text = " ".join(str(error).split())
+    if isinstance(error, ValueError) and "Not enough finite samples" in text:
+        return "it holds too few samples to analyse (the recording was stopped as soon as it started, or is empty)"
+    if isinstance(error, (json.JSONDecodeError, UnicodeDecodeError, KeyError)):
+        return f"its header could not be read ({type(error).__name__}: {text}); the file is damaged or incomplete"
+    return f"{type(error).__name__}: {text}"
+
+
 def main():
     args = parse_args()
     global REQUESTED_EXPORT_HZ, MAKE_STATIC_PLOTS
@@ -1027,7 +1038,15 @@ def main():
     parent_outdir.mkdir(parents=True, exist_ok=True)
 
     print("Processing recordings first so shared axis limits can be calculated...")
-    recordings = [process_one_recording(p, roi, save_full=args.save_full) for p in ppd_paths]
+    recordings = []
+    for p in ppd_paths:
+        try:
+            recordings.append(process_one_recording(p, roi, save_full=args.save_full))
+        except Exception as e:   # one unreadable file must not stop the others
+            print(f"SKIPPED: {Path(p).name}: {skip_reason(e)}")
+    if not recordings:
+        sys.exit("None of the recordings could be analysed.")
+    ppd_paths = [rec["ppd_path"] for rec in recordings]
 
     limits = compute_axis_limits(recordings, roi, args.scale_mode)
     if limits is not None:

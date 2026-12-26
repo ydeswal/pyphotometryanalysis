@@ -12,7 +12,7 @@ sys.path.insert(0, str(LIB))
 _PP_MODULES = ("photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
                "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view",
                "graph_help", "recording_tools", "ask_claude", "ana", "session_io", "crop", "updater", "fluctuation", "fluct_view",
-               "timeparse")
+               "timeparse", "events", "linear_maze", "maze_view", "maze_analysis", "version")
 for _n in _PP_MODULES:
     _m = sys.modules.get(_n)
     _f = getattr(_m, "__file__", None) if _m is not None else None
@@ -89,7 +89,7 @@ def _reload_changed_modules():
     """Keep this app's own modules in step with the files on disk."""
     import importlib
     import os
-    order = ("timeparse", "photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
+    order = ("timeparse", "events", "photometry_core", "lickometer", "theme", "graph_tools", "fed3", "interpret", "signal_check", "plexon",
              "intake", "baseline", "fed_view", "group_analysis", "longitudinal", "group_view", "baseline_view", "graph_help",
              "recording_tools", "ask_claude", "session_io", "crop", "updater", "fluctuation", "fluct_view",
              "linear_maze", "maze_view", "maze_analysis", "version")
@@ -1999,6 +1999,7 @@ def _open_analysis(source, label):
     try:
         with st.spinner(f"Opening {label}..."):
             loaded = session_io.load(source)
+            st.session_state.pop("_run_skipped", None)
             session_io.apply(st.session_state, loaded)
             st.session_state["_pp_restore_widgets"].update(
                 _settings_widgets_from_results(loaded["results"] + loaded["derived"]))
@@ -2713,6 +2714,7 @@ if run_clicked:
                         kind="warn",
                     )
 
+                st.session_state["_run_skipped"] = []
                 ppd_files = [p for p in saved_files if p.suffix.lower() == ".ppd" or p in PYPHOT_CSV]
                 csv_files = [p for p in saved_files if p.suffix.lower() == ".csv" and p not in PYPHOT_CSV]
 
@@ -2738,11 +2740,20 @@ if run_clicked:
                     ]
                     result = subprocess.run(command, capture_output=True, text=True)
 
+                    _skipped = [ln[len("SKIPPED: "):] for ln in result.stdout.splitlines()
+                                if ln.startswith("SKIPPED: ")]
+                    st.session_state["_run_skipped"] = _skipped   # shown under "Loaded ..." after the refresh
+                    for _ln in _skipped:
+                        st.warning("Left out: " + _ln)
                     if result.returncode != 0:
-                        st.error("PPD analysis failed.")
-                        st.code(result.stderr)
+                        st.error("PPD analysis failed." if not _skipped else
+                                 "None of the recordings could be analysed.")
+                        if result.stderr.strip() and not _skipped:
+                            st.code(result.stderr)
                     else:
-                        st.success("PPD analysis complete.")
+                        st.success("PPD analysis complete." if not _skipped else
+                                   f"PPD analysis complete for {len(ppd_files) - len(_skipped)} of "
+                                   f"{len(ppd_files)} recordings.")
                         with st.expander("PPD run log"):
                             st.code(result.stdout)
                         processed_csvs = sorted(ppd_out.rglob("processed_jones_style_downsampled*.csv"))
@@ -2772,7 +2783,10 @@ if run_clicked:
                                     _ecsv = next((p for p in INTAKE.get("events_csv", [])
                                                   if re.sub(r"[^A-Za-z0-9_.-]+", "_", safe_name(p.stem))[:120]
                                                   == _rname), None)
-                                    evx.import_recorded(_rname, _hdr, _ecsv)
+                                    evx.import_recorded(
+                                        _rname, _hdr, _ecsv,
+                                        run_settings.get("start_clock_unix")
+                                        if run_settings.get("time_axis") == "pc" else None)
                                 except Exception:
                                     pass
                                 all_results.append({
@@ -3046,6 +3060,8 @@ else:
     dual_h = int(560 * height_mult)
 
     st.success(f"Loaded {len(results)} recording(s)." + (f"  \n{CROP_NOTE}" if CROP_NOTE else ""))
+    for _ln in st.session_state.get("_run_skipped") or []:
+        st.warning("Left out: " + _ln)
     c1, c2, c3, c4 = st.columns(4)
     max_duration = max(float(r["df"]["time_sec"].max()) for r in results)
     c1.metric("Recordings loaded", len(results))

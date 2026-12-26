@@ -1622,6 +1622,10 @@ def crop_ppd_file(src, dst, start_sec=None, end_sec=None, clock_source="auto"):
                                             .isoformat())
             new["pc_clock"] = pcc
     new["cropped_from"] = {"file": src.name, "start_sec": round(t0, 4), "end_sec": round(t1, 4)}
+    if isinstance(header.get("events"), list):
+        new["events"] = _events_after_cut(header["events"], raw_idx, fs)
+        new["n_events"] = len(new["events"])
+    new.pop("events_copy_of", None)
     hb = json.dumps(new).encode("utf-8")
     if len(hb) >= 65536:
         raise ValueError("The header is too long to write.")
@@ -1632,6 +1636,48 @@ def crop_ppd_file(src, dst, start_sec=None, end_sec=None, clock_source="auto"):
         f.write(hb)
         f.write(np.ascontiguousarray(body).tobytes())
     return {"path": dst, "start_sec": t0, "end_sec": t1, "n_samples": int(raw_idx.size), "new_start": new_start}
+
+
+def _events_after_cut(events, raw_idx, fs):
+    """The recorder's event labels for a file cut down to the samples `raw_idx`: sample numbers and seconds are
+    counted from the new first sample, and events wholly outside the cut are dropped. A period that the cut
+    goes through is kept (its start can then be negative, or its end lie past the end, as in a snapshot)."""
+    first, last, n = int(raw_idx[0]), int(raw_idx[-1]), int(raw_idx.size)
+
+    def moved(sample):
+        sample = int(round(float(sample)))
+        if sample < first:
+            return sample - first
+        if sample > last:
+            return n - 1 + (sample - last)
+        return int(np.searchsorted(raw_idx, sample))
+
+    out = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        ev = dict(ev)
+        try:
+            start = moved(ev["sample"]) if ev.get("sample") is not None else \
+                int(round(float(ev["start_s"]) * fs)) - first
+            end = None
+            if ev.get("end_sample") is not None:
+                end = moved(ev["end_sample"])
+            elif ev.get("end_s") is not None:
+                end = int(round(float(ev["end_s"]) * fs)) - first
+        except (KeyError, TypeError, ValueError):
+            continue
+        if start > n - 1 or (end if end is not None else start) < 0:
+            continue
+        if "sample" in ev:
+            ev["sample"] = start
+        ev["start_s"] = round(start / fs, 6)
+        if end is not None:
+            if "end_sample" in ev:
+                ev["end_sample"] = end
+            ev["end_s"] = round(end / fs, 6)
+        out.append(ev)
+    return out
 
 
 def cropped_ppd_name(src, new_start):

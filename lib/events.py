@@ -172,8 +172,12 @@ def _num(v):
     return v if np.isfinite(v) else None
 
 
-def header_events(header):
-    """The events in a recording's header -> clean entries (exact seconds kept). Older files give []."""
+def header_events(header, start_unix=None):
+    """The events in a recording's header -> clean entries (exact seconds kept). Older files give [].
+
+    `start_unix`: the clock time of the graphs' time 0, given when the graphs run on the PC clock. An event is
+    then placed by its own clock time, so it stays on the right sample when the board's clock drifts from the
+    PC clock or data was lost; otherwise by its sample count (start_s)."""
     evs = (header or {}).get("events")
     out = []
     if not isinstance(evs, list):
@@ -190,6 +194,12 @@ def header_events(header):
         end = _num(e.get("end_s"))
         if end is None and fs and _num(e.get("end_sample")) is not None:
             end = _num(e.get("end_sample")) / fs
+        raw_s = s
+        if start_unix is not None and _num(e.get("unix")) is not None:
+            if end is not None:
+                end = _num(e.get("end_unix")) - start_unix if _num(e.get("end_unix")) is not None else \
+                    end - s + _num(e.get("unix")) - start_unix
+            s = _num(e.get("unix")) - start_unix
         if end is not None and end <= s:
             end = None
         colour = str(e.get("colour") or e.get("color") or "").strip().title()
@@ -197,7 +207,7 @@ def header_events(header):
         out.append({"label": plain(e.get("label"), "Note" if note else "Event"), "start_s": s, "end_s": end,
                     "start": shown(s), "end": shown(end) if end is not None else "",
                     "colour": colour if colour in COLOURS else "Red", "in_gap": bool(e.get("in_gap")),
-                    "kind": "note" if note else "event", "note": plain(e.get("note"), "")})
+                    "kind": "note" if note else "event", "note": plain(e.get("note"), ""), "raw_s": raw_s})
     return out
 
 
@@ -225,10 +235,12 @@ def csv_events(path):
 
 
 def _entry_key(e):
-    return f"{e['label']}|{e['start_s']:.3f}|{'' if e['end_s'] is None else format(e['end_s'], '.3f')}"
+    """The same for an event however the graphs' time axis is set, so a second upload never adds it twice."""
+    s = e.get("raw_s", e["start_s"])
+    return f"{e['label']}|{s:.3f}|{'' if e['end_s'] is None else format(e['end_s'] - e['start_s'], '.3f')}"
 
 
-def import_recorded(recording, header, csv_path=None):
+def import_recorded(recording, header, csv_path=None, start_unix=None):
     """Put the events saved in a recording's file into the table, once. Returns how many rows were added.
 
     Uploading the same file again adds nothing: an event that was imported before (even if the row was edited or
@@ -236,7 +248,7 @@ def import_recorded(recording, header, csv_path=None):
     ss = st.session_state
     recording = str(recording)
     header = header or {}
-    entries = header_events(header)
+    entries = header_events(header, _num(start_unix))
     notes = ss.setdefault(_NOTES, {})
     notes.pop(recording, None)
     left = int(_num(header.get("events_left_out")) or 0)
@@ -244,7 +256,8 @@ def import_recorded(recording, header, csv_path=None):
         extra = []
         if csv_path is not None:
             for c in csv_events(csv_path):
-                if not any(c["label"] == e["label"] and abs(c["start_s"] - e["start_s"]) <= 1.0 for e in entries):
+                if not any(c["label"] == e["label"] and abs(c["start_s"] - e.get("raw_s", e["start_s"])) <= 1.0
+                           for e in entries):
                     extra.append(c)
         entries += extra
         msg = (f"{left} event(s) did not fit inside the recording file {recording}. "
