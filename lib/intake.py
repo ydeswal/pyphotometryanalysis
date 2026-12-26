@@ -93,6 +93,10 @@ def csv_kind(path):
     low = {c.lower() for c in cols}
     if pc.is_pyphotometry_csv(cols):
         return "pyphotometry"
+    if {"event", "start", "end", "recording", "colour"} <= low:
+        return "recorder_events"
+    if {"kind", "label", "sample", "monotonic_s"} <= low or low == {"samples", "wall_unix", "monotonic_s"}:
+        return "recorder_log"
     if ({"pellet_count", "event"} <= low) or ({"pc_time_unix", "event"} <= low) or \
             ({"pc_timestamp", "event", "device_number"} <= low):
         return "fed"
@@ -119,7 +123,7 @@ def _snapshot_key(path, header):
     """(recording name, snapshot time) for a snapshot, else None."""
     p = Path(path)
     m = _SNAP_RE.match(p.stem)
-    if header and header.get("snapshot"):
+    if header and (header.get("snapshot") or header.get("snapshot_of") or header.get("snapshot_mode")):
         of = Path(str(header.get("snapshot_of") or (m.group("stem") if m else p.stem))).stem
         return of, str(header.get("snapshot_time") or (m.group("when") if m else ""))
     if m:
@@ -129,12 +133,13 @@ def _snapshot_key(path, header):
 
 def classify(files):
     """Sort files for the app; see the module docstring."""
-    res = {"photometry": [], "csv": [], "fed": [], "maze": [], "skipped": []}
+    res = {"photometry": [], "csv": [], "fed": [], "maze": [], "events_csv": [], "skipped": []}
     files = [Path(f) for f in files]
     jsons = {f.with_suffix("").as_posix().lower(): f for f in files if f.suffix.lower() == ".json"}
     used_json = set()
     snaps = {}
     finished = set()
+    copies = {}   # raw file name -> its copy with the event labels (<name>_events.ppd)
     for f in files:
         suf = f.suffix.lower()
         if suf == ".ppd":
@@ -148,10 +153,20 @@ def classify(files):
             else:
                 finished.add(f.stem.lower())
                 res["photometry"].append(f)
+                raw = str(hdr.get("events_copy_of") or "").strip()
+                if not raw and isinstance(hdr.get("events"), list) and f.stem.lower().endswith("_events"):
+                    raw = f.stem[:-len("_events")] + f.suffix
+                if raw and Path(raw).name.lower() != f.name.lower():
+                    copies[Path(raw).name.lower()] = f
+                    finished.add(Path(raw).stem.lower())
         elif suf == ".csv":
             kind = csv_kind(f)
             if kind in ("fed", "fed_alerts"):
                 res["fed"].append(f)
+            elif kind == "recorder_events":
+                res["events_csv"].append(f)
+            elif kind == "recorder_log":
+                res["skipped"].append((f.name, "the recorder's own log; the app does not need it"))
             elif kind == "maze":
                 res["maze"].append(f)
             elif kind == "pyphotometry":
@@ -202,6 +217,12 @@ def classify(files):
             elif not f.name.lower().endswith("_clock_report.json"):
                 res["skipped"].append((f.name, "JSON that is not a FED3 session_info.json or the header of a "
                                                "pyPhotometry CSV recording"))
+    for f in list(res["photometry"]):
+        copy = copies.get(f.name.lower())
+        if copy is not None and copy != f and f not in copies.values():
+            res["photometry"].remove(f)
+            res["skipped"].append((f.name, f"the same recording as {copy.name}, which also holds the event "
+                                           "labels and is used instead"))
     for rec, lst in snaps.items():
         lst.sort(key=lambda x: x[0])
         if rec in finished:

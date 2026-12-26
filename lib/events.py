@@ -9,6 +9,9 @@ recording's own timeline.
 """
 from __future__ import annotations
 
+import html
+import re
+
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -20,6 +23,7 @@ COLS = ["Event", "Start", "End", "Recording", "Colour"]
 COLOURS = {"Red": "#dc2626", "Blue": "#2563eb", "Green": "#16a34a", "Purple": "#9333ea", "Orange": "#ea580c",
            "Pink": "#db2777", "Teal": "#0d9488", "Black": "#111827"}
 _T, _V, _CUR, _INST, _OFF = "events_table", "events_ver", "events_cur", "_event_instances", "_event_crop_offset"
+_REC, _NOTES = "events_recorded", "_events_import_notes"
 
 
 def _hms(sec):
@@ -143,6 +147,150 @@ def clock_text(recording, clock_start, sec):
     return f"day {tp.day_of(ts, anc)}, {ts.strftime('%I:%M:%S %p').lstrip('0')}"
 
 
+# ---------------------------------------------------------------- events saved by the recorder --------------------
+# The recorder writes the events labelled during a recording into the file's header. They become ordinary rows of
+# the table (so they can be edited or deleted), and the exact times stay in session state under "events_recorded":
+# a row whose Start still reads as it was imported is placed at the exact time, not at the rounded one shown.
+
+def plain(text, default="Event"):
+    """A label or note as one line of plain text (line breaks and tabs become spaces)."""
+    return re.sub(r"\s+", " ", str(text if text is not None else "")).strip() or default
+
+
+def shown(sec):
+    """Seconds since the start -> the text shown in the table: 0:01:00 (and -0:00:10 before the start)."""
+    sec = float(sec)
+    h, r = divmod(int(round(abs(sec))), 3600)
+    return f"{'-' if sec < 0 and round(abs(sec)) else ''}{h}:{r // 60:02d}:{r % 60:02d}"
+
+
+def _num(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if np.isfinite(v) else None
+
+
+def header_events(header):
+    """The events in a recording's header -> clean entries (exact seconds kept). Older files give []."""
+    evs = (header or {}).get("events")
+    out = []
+    if not isinstance(evs, list):
+        return out
+    fs = _num((header or {}).get("sampling_rate"))
+    for e in evs:
+        if not isinstance(e, dict):
+            continue
+        s = _num(e.get("start_s"))
+        if s is None and fs and _num(e.get("sample")) is not None:
+            s = _num(e.get("sample")) / fs
+        if s is None:
+            continue
+        end = _num(e.get("end_s"))
+        if end is None and fs and _num(e.get("end_sample")) is not None:
+            end = _num(e.get("end_sample")) / fs
+        if end is not None and end <= s:
+            end = None
+        colour = str(e.get("colour") or e.get("color") or "").strip().title()
+        note = str(e.get("kind") or "").lower() == "note"
+        out.append({"label": plain(e.get("label"), "Note" if note else "Event"), "start_s": s, "end_s": end,
+                    "start": shown(s), "end": shown(end) if end is not None else "",
+                    "colour": colour if colour in COLOURS else "Red", "in_gap": bool(e.get("in_gap")),
+                    "kind": "note" if note else "event", "note": plain(e.get("note"), "")})
+    return out
+
+
+def csv_events(path):
+    """The recorder's <name>_events.csv (Event, Start, End, Recording, Colour; whole seconds) -> entries."""
+    out = []
+    try:
+        df = pd.read_csv(path, dtype=str, keep_default_na=False)
+    except Exception:
+        return out
+    df.columns = [str(c).strip() for c in df.columns]
+    if not {"Event", "Start"} <= set(df.columns):
+        return out
+    for _, r in df.iterrows():
+        s = parse_since_start(r.get("Start"))
+        if s is None:
+            continue
+        end = parse_since_start(r.get("End", ""))
+        end = end if end is not None and end > s else None
+        colour = str(r.get("Colour", "")).strip().title()
+        out.append({"label": plain(r.get("Event")), "start_s": float(s), "end_s": end, "start": shown(s),
+                    "end": shown(end) if end is not None else "", "colour": colour if colour in COLOURS else "Red",
+                    "in_gap": False, "kind": "event", "note": ""})
+    return out
+
+
+def _entry_key(e):
+    return f"{e['label']}|{e['start_s']:.3f}|{'' if e['end_s'] is None else format(e['end_s'], '.3f')}"
+
+
+def import_recorded(recording, header, csv_path=None):
+    """Put the events saved in a recording's file into the table, once. Returns how many rows were added.
+
+    Uploading the same file again adds nothing: an event that was imported before (even if the row was edited or
+    deleted since) is not added again, and neither is one that matches a row already typed in the table."""
+    ss = st.session_state
+    recording = str(recording)
+    header = header or {}
+    entries = header_events(header)
+    notes = ss.setdefault(_NOTES, {})
+    notes.pop(recording, None)
+    left = int(_num(header.get("events_left_out")) or 0)
+    if left > 0:
+        extra = []
+        if csv_path is not None:
+            for c in csv_events(csv_path):
+                if not any(c["label"] == e["label"] and abs(c["start_s"] - e["start_s"]) <= 1.0 for e in entries):
+                    extra.append(c)
+        entries += extra
+        msg = (f"{left} event(s) did not fit inside the recording file {recording}. "
+               + (f"{len(extra)} of them were read from its _events.csv instead (to the whole second)."
+                  if csv_path is not None else
+                  "Upload its _events.csv file together with it and the missing ones are read from there."))
+        notes[recording] = msg
+    if not entries:
+        return 0
+    reg = ss.setdefault(_REC, {})
+    known = reg.setdefault(recording, [])
+    have = {k["key"] for k in known}
+    cur = ss.get(_CUR, table())
+    mine = cur[cur["Recording"].astype(str) == recording] if len(cur) else cur
+    typed = [(plain(r["Event"]), parse_since_start(r["Start"])) for _, r in mine.iterrows()
+             if not is_clock(r["Start"])]
+    rows = []
+    for e in entries:
+        key = _entry_key(e)
+        if key in have:
+            continue
+        have.add(key)
+        known.append({**e, "key": key})
+        if any(lbl == e["label"] and t is not None and abs(t - e["start_s"]) <= 1.0 for lbl, t in typed):
+            continue
+        rows.append({"Event": e["label"], "Start": e["start"], "End": e["end"], "Recording": recording,
+                     "Colour": e["colour"]})
+    if rows:
+        ss[_T] = pd.concat([cur, pd.DataFrame(rows, columns=COLS)], ignore_index=True)[COLS]
+        ss[_CUR] = ss[_T]
+        ss[_V] = ss.get(_V, 0) + 1
+    return len(rows)
+
+
+def import_notes():
+    """Things to tell the user about imported events (events that did not fit in a file's header)."""
+    return list((st.session_state.get(_NOTES) or {}).values())
+
+
+def _recorded(recording, label, start_text):
+    """The imported event behind a table row, while its Start still reads as it was imported (else None)."""
+    known = (st.session_state.get(_REC) or {}).get(str(recording)) or []
+    hits = [k for k in known if k["start"] == str(start_text).strip()]
+    return next((k for k in hits if k["label"] == label), hits[0] if hits else None)
+
+
 # ---------------------------------------------------------------- resolving ---------------------------------------
 
 def resolve(tab, names):
@@ -163,6 +311,7 @@ def resolve(tab, names):
             bad.append(f"'{label}': the recording {rec} is not loaded")
             continue
         clock = is_clock(start)
+        rec_ev = _recorded(rec, label, start) if not clock and not rec.startswith("All") else None
         colour = COLOURS.get(str(row.get("Colour")), str(row.get("Colour") or COLOURS["Red"]))
         if not str(colour).startswith("#"):
             colour = COLOURS["Red"]
@@ -183,6 +332,10 @@ def resolve(tab, names):
                 if not _blank(end) and s is not None:
                     e = parse_since_start(end) if not is_clock(end) else (
                         tp.resolve_for(r, end, cs0, dur, after=s + 0.001).sec if cs0 is not None else None)
+                if rec_ev is not None and s is not None:   # imported: the exact time, not the rounded text
+                    s = rec_ev["start_s"]
+                    if rec_ev["end_s"] is not None and str(end).strip() == rec_ev["end"]:
+                        e = rec_ev["end_s"]
             if s is None:
                 bad.append(f"'{label}' at {start}: {err or 'not understood'}")
                 break
@@ -193,7 +346,8 @@ def resolve(tab, names):
             out.append({"name": label, "color": colour, "owner": r, "sec": float(s),
                         "end": float(e) if e is not None else None, "ts": ts,
                         "ts_end": ts + pd.Timedelta(seconds=round(e - s, 3)) if ts is not None and e is not None else None,
-                        "shared": not rec.startswith("All"), "clock": bool(clock), "row": i})
+                        "shared": not rec.startswith("All"), "clock": bool(clock), "row": i,
+                        "recorded": rec_ev})
     return out, bad
 
 
@@ -242,6 +396,10 @@ def for_recording(name, clock_start, t0=None, t1=None):
             continue
         if t0 is not None and t1 is not None and (x > t1 + 1 or (xe if xe is not None else x) < t0 - 1):
             continue
+        if e.get("recorded") and xe is not None and t0 is not None and t1 is not None:
+            x, xe = max(x, t0), min(xe, t1)   # a period cut by a snapshot: only the part inside the file
+            if xe <= x:
+                xe = None
         k = (e["name"], round(x))
         if k in seen:
             continue
@@ -350,7 +508,8 @@ def summary(where=None):
         e = es[0]
         def _inside(x):
             cs0, dur = tp.SPANS.get(x["owner"], (None, None))
-            return cs0 is None or dur is None or -1 <= x["sec"] <= float(dur) + 1
+            return cs0 is None or dur is None or (
+                x["sec"] <= float(dur) + 1 and (x["end"] if x["end"] is not None else x["sec"]) >= -1)
         shown = {x["owner"] for x in es if _inside(x)}
         if e["shared"]:
             for n, (cs0, dur) in tp.SPANS.items():
@@ -364,6 +523,12 @@ def summary(where=None):
             when = "at that clock time in each recording" if e["clock"] else f"{_hms(e['sec'])} after each start"
         else:
             when = _when_text(e)
-        lines.append(f"{dot} <b>{e['name']}</b>: {when} · on {where_}")
+        rec_ev = e.get("recorded") or {}
+        extra = ""
+        if rec_ev.get("note"):
+            extra += f" · <i>{html.escape(rec_ev['note'])}</i>"
+        if rec_ev.get("in_gap"):
+            extra += " · <span style='color:#b45309'>⚠ data was lost at this moment</span>"
+        lines.append(f"{dot} <b>{html.escape(e['name'])}</b>: {when} · on {html.escape(where_)}{extra}")
     where.markdown("<div style='font-size:0.88rem;line-height:1.55'>" + "<br>".join(lines) + "</div>",
                    unsafe_allow_html=True)

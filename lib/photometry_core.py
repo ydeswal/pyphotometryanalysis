@@ -87,7 +87,15 @@ def parse_header_bytes(raw) -> dict:
 def recording_info_notes(header, n_samples_read, fs):
     """Plain-language notes and warnings about what the acquisition program wrote"""
     notes, warns = [], []
-    if header.get("snapshot"):
+    win = header.get("snapshot_window") if isinstance(header.get("snapshot_window"), dict) else None
+    if header.get("snapshot_mode") == "range" and win and win.get("start_s") is not None:
+        notes.append(
+            "This file is a SNAPSHOT of part of a recording"
+            + (f" ({header.get('snapshot_of')})" if header.get("snapshot_of") else "")
+            + f": it starts {float(win['start_s']):,.0f} s into it"
+            + (f" and ends at {float(win['end_s']):,.0f} s" if win.get("end_s") is not None else "")
+            + ". Times on the graphs count from the start of this file.")
+    elif header.get("snapshot") or header.get("snapshot_of") or header.get("snapshot_mode"):
         when = _parse_local(header.get("snapshot_time"))
         notes.append(
             "This file is a SNAPSHOT: a copy taken while the recording was still running"

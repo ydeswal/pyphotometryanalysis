@@ -24,6 +24,7 @@ import session_io
 import crop
 import updater
 session_io.install()
+import html
 import io
 import json
 import re
@@ -747,7 +748,7 @@ def add_events_to_fig(fig, events, rows, show_labels=True, x_span=None):
                 break
         last_x_at_level[level] = start_s
 
-        label = f"<b>{name}</b><br>{seconds_to_hms(start_s)}"
+        label = f"<b>{html.escape(name)}</b><br>{seconds_to_hms(start_s)}"
         if has_duration:
             label += f"\u2013{seconds_to_hms(float(end_s))}"
 
@@ -2765,8 +2766,17 @@ if run_clicked:
                                         run_settings = json.loads(sj.read_text())
                                     except Exception:
                                         pass
+                                _rname = csv_path.parent.name if csv_path.parent.name else csv_path.stem
+                                try:   # events labelled in the recorder (kept in the file's header)
+                                    _hdr = json.loads((csv_path.parent / "PPD_HEADER.json").read_text())
+                                    _ecsv = next((p for p in INTAKE.get("events_csv", [])
+                                                  if re.sub(r"[^A-Za-z0-9_.-]+", "_", safe_name(p.stem))[:120]
+                                                  == _rname), None)
+                                    evx.import_recorded(_rname, _hdr, _ecsv)
+                                except Exception:
+                                    pass
                                 all_results.append({
-                                    "name": csv_path.parent.name if csv_path.parent.name else csv_path.stem,
+                                    "name": _rname,
                                     "df": df,
                                     "settings": run_settings,
                                     "digital_events": digital_events,
@@ -3084,12 +3094,14 @@ else:
 
     _ev_names = [str(r["name"]) for r in results]
     _ev_n = evx.count()
+    for _b in evx.import_notes():
+        th.note("📍 " + html.escape(_b), kind="warn")
     with st.expander(f"📍 Events ({_ev_n})" if _ev_n else "📍 Events: mark pup in, food in, injections …",
                      expanded=False):
         evx.editor(_ev_names)
         _ev_inst, _ev_bad = evx.refresh(_ev_names, crop_offset_applied)
         for _b in _ev_bad:
-            th.note(_b, kind="warn")
+            th.note(html.escape(_b), kind="warn")
         evx.summary()
         th.explain("How events work",
                    "Type the time as it was on the clock (**11:30am**, **4:15:30 PM**, or **day 2, 4pm** for a "
@@ -3099,7 +3111,10 @@ else:
                    "and FED graph that was running at that time. **All recordings** puts it on each one.\n\n"
                    "Events show on every graph: single recordings, side-by-side, feeding (FED3) and group graphs. "
                    "Edit or delete them in the table (select a row, then the bin icon). You can also turn on "
-                   "**📍 Add event** above a graph and click the moment.")
+                   "**📍 Add event** above a graph and click the moment.\n\n"
+                   "Events labelled in the recorder are read from the recording file and added here by themselves. "
+                   "They are placed at their exact time (the table shows it to the second) until you change the "
+                   "Start; uploading the same file again does not add them twice.")
 
     def _prepare_view(_df):
         _v = filter_visual_window(_df, start_sec, end_sec) if use_window else _df
